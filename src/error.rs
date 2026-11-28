@@ -30,9 +30,8 @@ pub enum HopperError {
     FailedToCreateAudioOutputStream,
     #[error("Failed to create audio sink")]
     FailedToCreateAudioSink,
-    #[cfg(feature = "audio")]
-    #[error("Text to speech error {0:?}")]
-    TtsError(#[from] azure_tts::TtsError),
+    #[error("ElevenLabs text to speech error: {0:#}")]
+    TtsError(#[source] anyhow::Error),
     #[error("Zenoh error {0:?}")]
     ZenohError(#[from] zenoh::Error),
     #[error("Failed parsing command output")]

@@ -248,7 +248,7 @@ pub enum VoiceProvider {
     /// Fast stream based voice
     #[default]
     Fast,
-    /// Microsoft Azure voice
+    /// Legacy option for the standard ElevenLabs voice (non-streaming)
     Basic,
     /// expensive voice provider form Eleven Labs
     /// Should be used carefully
@@ -362,5 +362,17 @@ impl ChatGptFunction for MoveCommandFunction {
 
         let result = json!({});
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn basic_voice_provider_deserializes_in_switch_voice_call() {
+        let args: SwitchVoiceFuncArgs =
+            serde_json::from_str(r#"{"voice_provider":"basic"}"#).unwrap();
+        assert!(matches!(args.voice_provider, VoiceProvider::Basic));
     }
 }

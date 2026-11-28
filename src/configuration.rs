@@ -1,6 +1,6 @@
 use config::Config;
 use serde::Deserialize;
-use std::{path::PathBuf, str};
+use std::{path::PathBuf, str, sync::Once};
 use tracing::*;
 use zenoh::config::Config as ZenohConfig;
 
@@ -27,7 +27,15 @@ pub fn get_configuration(config: &Option<PathBuf>) -> Result<HopperConfig, anyho
             .build()?
     };
 
-    Ok(settings.try_deserialize()?)
+    let config: HopperConfig = settings.try_deserialize()?;
+    if !config.tts_service_config.azure_api_key.is_empty() {
+        static WARN_DEPRECATED_KEY: Once = Once::new();
+        WARN_DEPRECATED_KEY.call_once(|| {
+            warn!("tts_service_config.azure_api_key is deprecated and ignored");
+        });
+    }
+
+    Ok(config)
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -49,6 +57,8 @@ pub struct BaseConfig {
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct TtsServiceConfig {
+    /// Deprecated and ignored. Accepted for compatibility with existing configurations.
+    #[serde(default)]
     pub azure_api_key: String,
     pub eleven_labs_api_key: String,
     pub cache_dir_path: Option<String>,
@@ -145,15 +155,28 @@ mod tests {
 
     static DEFAULT_CONFIG: &str = include_str!("../config/settings.yaml");
 
+    fn deserialize_config(contents: &str) -> HopperConfig {
+        Config::builder()
+            .add_source(config::File::from_str(contents, config::FileFormat::Yaml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .unwrap()
+    }
+
     #[test]
     fn test_config() {
-        let builder = Config::builder()
-            .add_source(config::File::from_str(
-                DEFAULT_CONFIG,
-                config::FileFormat::Yaml,
-            ))
-            .build()
-            .unwrap();
-        builder.try_deserialize::<HopperConfig>().unwrap();
+        let config = deserialize_config(DEFAULT_CONFIG);
+        assert!(config.tts_service_config.azure_api_key.is_empty());
+    }
+
+    #[test]
+    fn test_config_with_legacy_tts_key() {
+        let legacy_config = DEFAULT_CONFIG.replace(
+            "tts_service_config:\n",
+            "tts_service_config:\n  azure_api_key: old-key\n",
+        );
+        let config = deserialize_config(&legacy_config);
+        assert_eq!(config.tts_service_config.azure_api_key, "old-key");
     }
 }

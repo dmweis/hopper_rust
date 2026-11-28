@@ -239,13 +239,7 @@ async fn speak_with_face_animation(
     voice_provider: VoiceProvider,
 ) -> anyhow::Result<()> {
     match voice_provider {
-        VoiceProvider::Basic => {
-            IocContainer::global_instance()
-                .service::<SpeechService>()?
-                .say_azure_with_style(message, crate::speech::AzureVoiceStyle::Cheerful)
-                .await?;
-        }
-        VoiceProvider::Expensive | VoiceProvider::Fast => {
+        VoiceProvider::Basic | VoiceProvider::Expensive | VoiceProvider::Fast => {
             IocContainer::global_instance()
                 .service::<SpeechService>()?
                 .say_eleven_with_default_voice(message)

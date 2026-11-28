@@ -476,19 +476,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "azure_tts"
-version = "0.1.0"
-source = "git+https://github.com/dmweis/azure_tts?branch=main#802e9597addbee38c2c37edb346a095b13005fe6"
-dependencies = [
- "bytes",
- "quick-xml",
- "reqwest 0.11.22",
- "serde",
- "serde_json",
- "thiserror 1.0.50",
-]
-
-[[package]]
 name = "backoff"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2254,7 +2241,6 @@ dependencies = [
  "approx 0.5.1",
  "async-openai",
  "async-trait",
- "azure_tts",
  "base64 0.22.1",
  "bitflags 2.13.0",
  "bytes",
@@ -2455,19 +2441,6 @@ dependencies = [
  "tokio",
  "tokio-rustls 0.26.4",
  "tower-service",
-]
-
-[[package]]
-name = "hyper-tls"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6183ddfa99b85da61a140bea0efc93fdf56ceaa041b37d553518030827f9905"
-dependencies = [
- "bytes",
- "hyper 0.14.27",
- "native-tls",
- "tokio",
- "tokio-native-tls",
 ]
 
 [[package]]
@@ -4258,15 +4231,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quick-xml"
-version = "0.23.0-alpha3"
-source = "git+https://github.com/tafia/quick-xml?rev=d8727717fb062a2b2d31ce748959220a28da9f32#d8727717fb062a2b2d31ce748959220a28da9f32"
-dependencies = [
- "memchr",
- "serde",
-]
-
-[[package]]
 name = "quinn"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4677,13 +4641,11 @@ dependencies = [
  "http-body 0.4.5",
  "hyper 0.14.27",
  "hyper-rustls 0.24.2",
- "hyper-tls",
  "ipnet",
  "js-sys",
  "log",
  "mime",
  "mime_guess",
- "native-tls",
  "once_cell",
  "percent-encoding",
  "pin-project-lite",
@@ -4695,7 +4657,6 @@ dependencies = [
  "serde_urlencoded",
  "system-configuration 0.5.1",
  "tokio",
- "tokio-native-tls",
  "tokio-rustls 0.24.1",
  "tokio-util",
  "tower-service",

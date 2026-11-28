@@ -52,7 +52,7 @@ pub async fn start_speech_controller(
                         let say_msg = say_msg?;
                         let say_msg: String = say_msg.value.try_into()?;
                         info!("Received speech say command {}", say_msg);
-                        speech_service.say_azure(&say_msg).await?;
+                        speech_service.say_eleven_with_default_voice(&say_msg).await?;
                     }
                     say_astromech_msg = say_astromech_command_subscriber.recv_async() => {
                         let say_astromech_msg = say_astromech_msg?;

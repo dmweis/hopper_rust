@@ -106,7 +106,6 @@ async fn main() -> Result<()> {
     };
 
     let speech_service = SpeechService::new(
-        app_config.tts_service_config.azure_api_key,
         app_config.tts_service_config.eleven_labs_api_key,
         app_config.tts_service_config.cache_dir_path,
         app_config.tts_service_config.audio_repository_path,

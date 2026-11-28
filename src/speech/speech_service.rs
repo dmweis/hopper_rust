@@ -1,6 +1,6 @@
 use super::audio_repository::AudioRepository;
-use super::AzureVoiceStyle;
 use super::{audio_cache::AudioCache, eleven_labs_client::StreamingSession};
+use super::{AzureVoiceStyle, DEFAULT_ELEVEN_LABS_VOICE_NAME};
 use crate::face::animations::Animation;
 use crate::{
     error::{HopperError, HopperResult},
@@ -8,49 +8,22 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs::File, io::Cursor, sync::Arc, thread};
-use tokio::sync::{
-    mpsc::{channel, Receiver, Sender},
-    Mutex as TokioMutex,
-};
+use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tracing::*;
 use zenoh::prelude::r#async::*;
 use zenoh::Session as ZenohSession;
 
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
 
-// Used to invalidate old cache
-const AZURE_FORMAT_VERSION: u32 = 3;
-
-fn hash_azure_tts(
-    text: &str,
-    voice: &azure_tts::VoiceSettings,
-    format: azure_tts::AudioFormat,
-    style: AzureVoiceStyle,
-) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(text);
-    hasher.update(&voice.name);
-    hasher.update(&voice.language);
-    hasher.update(format.as_string());
-    hasher.update([style as u8]);
-    hasher.update(AZURE_FORMAT_VERSION.to_be_bytes());
-    // Turning it into json to hash is a hack.
-    // TODO: hash the type not the json
-    hasher.update(serde_json::to_string(&voice.gender).unwrap());
-    let hashed = hasher.finalize();
-    let hashed = hashed
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!("{}-{}", voice.name, hashed)
-}
+// Preserve existing ElevenLabs cache keys.
+const CACHE_FORMAT_VERSION: u32 = 3;
 
 fn hash_eleven_labs_tts(text: &str, voice_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(text);
     hasher.update(voice_id);
     hasher.update(super::eleven_labs_client::TTS_MODEL);
-    hasher.update(AZURE_FORMAT_VERSION.to_be_bytes());
+    hasher.update(CACHE_FORMAT_VERSION.to_be_bytes());
     let hashed = hasher.finalize();
     let hashed = hashed
         .iter()
@@ -175,13 +148,10 @@ fn create_player() -> Sender<AudioPlayerCommand> {
 }
 
 pub struct SpeechService {
-    azure_speech_client: TokioMutex<azure_tts::VoiceService>,
     eleven_labs_client: super::eleven_labs_client::ElevenLabsTtsClient,
     voice_name_to_voice_id_table: std::collections::HashMap<String, String>,
     audio_cache: Option<AudioCache>,
     audio_repository: Option<AudioRepository>,
-    azure_voice: azure_tts::VoiceSettings,
-    azure_audio_format: azure_tts::AudioFormat,
     audio_sender: Sender<AudioPlayerCommand>,
 }
 
@@ -190,22 +160,12 @@ pub trait Playable: std::io::Read + std::io::Seek + Send + Sync {}
 impl Playable for Cursor<Vec<u8>> {}
 impl Playable for File {}
 
-/// Jessica, a premade ElevenLabs voice (the free API plan can't use library voices)
-///
-/// Voice arguments accept a voice id, an exact voice name or a short name like "Jessica"
-pub const DEFAULT_ELEVEN_LABS_VOICE_NAME: &str = "cgSgspJ2msm6clMCkdW9";
-
 impl SpeechService {
     pub async fn new(
-        azure_subscription_key: String,
         eleven_labs_api_key: String,
         cache_dir_path: Option<String>,
         audio_repository_path: Option<String>,
     ) -> anyhow::Result<SpeechService> {
-        let azure_speech_client =
-            azure_tts::VoiceService::new(&azure_subscription_key, azure_tts::Region::uksouth);
-        let azure_speech_client = TokioMutex::new(azure_speech_client);
-
         let eleven_labs_client =
             super::eleven_labs_client::ElevenLabsTtsClient::new(eleven_labs_api_key);
 
@@ -231,13 +191,10 @@ impl SpeechService {
         };
 
         Ok(SpeechService {
-            azure_speech_client,
             eleven_labs_client,
             voice_name_to_voice_id_table,
             audio_cache,
             audio_repository,
-            azure_voice: azure_tts::EnUsVoices::SaraNeural.to_voice_settings(),
-            azure_audio_format: azure_tts::AudioFormat::Audio48khz192kbitrateMonoMp3,
             audio_sender,
         })
     }
@@ -247,70 +204,6 @@ impl SpeechService {
             .send(AudioPlayerCommand::Play(data))
             .await
             .unwrap();
-    }
-
-    async fn say_azure_with_voice(
-        &self,
-        text: &str,
-        voice: &azure_tts::VoiceSettings,
-        style: AzureVoiceStyle,
-    ) -> HopperResult<()> {
-        info!("Using {:?} style", &style);
-        let mut segments = vec![
-            azure_tts::VoiceSegment::silence(
-                azure_tts::SilenceAttributeType::Sentenceboundary,
-                "50ms".to_owned(),
-            ),
-            azure_tts::VoiceSegment::silence(
-                azure_tts::SilenceAttributeType::Tailing,
-                "25ms".to_owned(),
-            ),
-            azure_tts::VoiceSegment::silence(
-                azure_tts::SilenceAttributeType::Leading,
-                "25ms".to_owned(),
-            ),
-        ];
-        let contents = match style {
-            AzureVoiceStyle::Plain => azure_tts::VoiceSegment::plain(text),
-            AzureVoiceStyle::Angry => {
-                azure_tts::VoiceSegment::with_expression(text, azure_tts::Style::Angry)
-            }
-            AzureVoiceStyle::Sad => {
-                azure_tts::VoiceSegment::with_expression(text, azure_tts::Style::Sad)
-            }
-            AzureVoiceStyle::Cheerful => {
-                azure_tts::VoiceSegment::with_expression(text, azure_tts::Style::Cheerful)
-            }
-        };
-        segments.push(contents);
-
-        let sound: Box<dyn Playable> = if let Some(ref audio_cache) = self.audio_cache {
-            let file_key = hash_azure_tts(text, voice, self.azure_audio_format, style);
-            if let Some(file) = audio_cache.get(&file_key) {
-                info!("Using cached value with key {}", file_key);
-                file
-            } else {
-                info!("Writing new file with key {}", file_key);
-                let data = self
-                    .azure_speech_client
-                    .lock()
-                    .await
-                    .synthesize_segments(segments, voice, self.azure_audio_format)
-                    .await?;
-                audio_cache.set(&file_key, data.clone())?;
-                Box::new(Cursor::new(data))
-            }
-        } else {
-            let data = self
-                .azure_speech_client
-                .lock()
-                .await
-                .synthesize_segments(segments, voice, self.azure_audio_format)
-                .await?;
-            Box::new(Cursor::new(data))
-        };
-        self.play(sound).await;
-        Ok(())
     }
 
     pub async fn play_sound(&self, sound_name: &str) -> HopperResult<()> {
@@ -386,20 +279,22 @@ impl SpeechService {
         Ok(())
     }
 
+    #[deprecated(note = "Use say_eleven_with_default_voice")]
     pub async fn say_azure(&self, text: &str) -> HopperResult<()> {
-        // This cloning here is lame...
-        self.say_azure_with_voice(text, &self.azure_voice.clone(), AzureVoiceStyle::Plain)
+        self.say_eleven_with_default_voice(text)
             .await
+            .map_err(HopperError::TtsError)
     }
 
+    #[deprecated(note = "Use say_eleven_with_default_voice. The style argument is ignored.")]
     pub async fn say_azure_with_style(
         &self,
         text: &str,
-        style: AzureVoiceStyle,
+        _style: AzureVoiceStyle,
     ) -> HopperResult<()> {
-        // This cloning here is lame...
-        self.say_azure_with_voice(text, &self.azure_voice.clone(), style)
+        self.say_eleven_with_default_voice(text)
             .await
+            .map_err(HopperError::TtsError)
     }
 
     pub async fn say_eleven_with_default_voice(&self, text: &str) -> anyhow::Result<()> {
@@ -534,6 +429,14 @@ impl SpeechService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eleven_labs_cache_key_remains_compatible() {
+        assert_eq!(
+            hash_eleven_labs_tts("Hello, Hopper!", "cgSgspJ2msm6clMCkdW9"),
+            "eleven-c63ce9bca7adf0ec75270472478f1d3a11243d9c5935713949939fe1ba9605ac"
+        );
+    }
 
     fn voices() -> HashMap<String, String> {
         HashMap::from([

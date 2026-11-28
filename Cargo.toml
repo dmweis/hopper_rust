@@ -41,7 +41,7 @@ name = "remote_controller"
 required-features = ["visualizer"]
 
 [features]
-audio = ["rodio", "azure_tts"]
+audio = ["rodio"]
 default = ["visualizer", "audio", "gilrs"]
 visualizer = ["kiss3d", "gilrs"]
 
@@ -92,7 +92,6 @@ serde_yaml = "0.9.25"
 toml = "1.1"
 
 # other projects
-azure_tts = {git = "https://github.com/dmweis/azure_tts", branch = "main", optional = true}
 # dynamixel-driver = {branch = "main", git = "https://github.com/dmweis/dynamixel-driver"}
 dynamixel-driver = {branch = "clearing_fix_again", git = "https://github.com/dmweis/dynamixel-driver"}
 # dynamixel-driver = {path = "../dynamixel-driver"}
