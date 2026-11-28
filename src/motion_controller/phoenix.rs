@@ -29,10 +29,16 @@
 //! * Safety. Feet are kept within the same reach limit as the phase based gaits.
 
 use super::gait::{GaitConfig, GaitType, MAX_FOOT_EXCURSION};
+use super::stance::relaxed_stance;
 use super::walking::MoveCommand;
 use crate::ik_controller::leg_positions::LegPositions;
-use nalgebra::{Point3, Rotation3, Vector3};
+use nalgebra::{Point3, Rotation3, Vector2, Vector3};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::f32::consts::PI;
+use std::time::Duration;
+use tracing::warn;
 
 /// Phoenix `BALANCE_DELAY`, extra time per gait step in balance mode
 const BALANCE_DELAY_SECONDS: f32 = 0.1;
@@ -40,20 +46,91 @@ const BALANCE_DELAY_SECONDS: f32 = 0.1;
 const MIN_STEP_SECONDS: f32 = 0.02;
 const MAX_TICK_SECONDS: f32 = 0.05;
 
+/// Longest gait an edited table may have
+const MAX_STEPS_IN_GAIT: i32 = 48;
+/// Largest `LiftDivFactor` an edited table may have
+const MAX_LIFT_DIV_FACTOR: i32 = 16;
+/// Largest `HalfLiftHeigth` an edited table may have
+const MAX_HALF_LIFT_HEIGHT: i32 = 10;
+/// `NrLiftedPos` values that Phoenix's `Gait()` handles
+const SUPPORTED_LIFTED_POSITIONS: [i32; 4] = [1, 2, 3, 5];
+const LEG_NAMES: [&str; 6] = [
+    "left front",
+    "right front",
+    "left middle",
+    "right middle",
+    "left rear",
+    "right rear",
+];
+
 /// A Phoenix `PHOENIXGAIT` table entry
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Field names follow Phoenix: `StepsInGait`, `NrLiftedPos`, `FrontDownPos`,
+/// `LiftDivFactor`, `TLDivFactor`, `HalfLiftHeigth` and `GaitLegNr`.
+/// Edited tables are checked with [`PhoenixGaitTable::validate`] before they are used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PhoenixGaitTable {
     /// `NomGaitSpeed`, milliseconds per step. Only informational here.
+    #[serde(default)]
     pub nominal_speed_ms: u16,
+    /// Gait steps in one cycle
     pub steps_in_gait: i32,
+    /// Gait steps a leg is in the air for. 1, 2, 3 or 5.
     pub nr_lifted_positions: i32,
+    /// Step after lift off at which the leg is put down in front
     pub front_down_position: i32,
+    /// Divides the stride for the half height positions
     pub lift_div_factor: i32,
+    /// Gait steps a leg spends pushing the body forward, each moving it stride / `tl_div_factor`
     pub tl_div_factor: i32,
+    /// Lowers the half height positions: they are at 3 / (3 + this) of the step height
     pub half_lift_height: i32,
-    /// `GaitLegNr` in leg order: left front, right front, left middle, right middle, left rear, right rear:
-    /// left front, right front, left middle, right middle, left rear, right rear
+    /// `GaitLegNr`: gait step at which each leg lifts, 1 to `steps_in_gait`.
+    /// In leg order: left front, right front, left middle, right middle, left rear, right rear.
+    #[serde(with = "named_legs")]
+    #[schemars(with = "named_legs::LegNumbers")]
     pub leg_numbers: [i32; 6],
+}
+
+/// Leg numbers by leg name in messages, so the order can't be mixed up
+mod named_legs {
+    use schemars::JsonSchema;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    pub struct LegNumbers {
+        left_front: i32,
+        right_front: i32,
+        left_middle: i32,
+        right_middle: i32,
+        left_rear: i32,
+        right_rear: i32,
+    }
+
+    pub fn serialize<S: Serializer>(legs: &[i32; 6], serializer: S) -> Result<S::Ok, S::Error> {
+        let [left_front, right_front, left_middle, right_middle, left_rear, right_rear] = *legs;
+        LegNumbers {
+            left_front,
+            right_front,
+            left_middle,
+            right_middle,
+            left_rear,
+            right_rear,
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[i32; 6], D::Error> {
+        let legs = LegNumbers::deserialize(deserializer)?;
+        Ok([
+            legs.left_front,
+            legs.right_front,
+            legs.left_middle,
+            legs.right_middle,
+            legs.left_rear,
+            legs.right_rear,
+        ])
+    }
 }
 
 impl PhoenixGaitTable {
@@ -85,6 +162,288 @@ impl PhoenixGaitTable {
     /// Steps from the first lifted position to touchdown
     pub fn swing_steps(&self) -> i32 {
         self.steps_in_gait - self.tl_div_factor
+    }
+
+    /// Check an edited table before it is used
+    ///
+    /// Checks the ranges of every field and then walks the gait in simulation:
+    /// every leg has to touch down once per cycle, travel exactly one stride while
+    /// on the ground, at least three feet have to be down at all times and the
+    /// robot has to come to a stop. The original tables are hand tuned,
+    /// the simulation is the safety net for edited ones.
+    pub fn validate(&self) -> Result<(), String> {
+        self.check_ranges()?;
+        self.simulate_walking()?;
+        self.simulate_stop()
+    }
+
+    fn check_ranges(&self) -> Result<(), String> {
+        let steps = self.steps_in_gait;
+        if !(2..=MAX_STEPS_IN_GAIT).contains(&steps) {
+            return Err(format!(
+                "steps_in_gait must be 2 to {MAX_STEPS_IN_GAIT}, got {steps}"
+            ));
+        }
+        if !SUPPORTED_LIFTED_POSITIONS.contains(&self.nr_lifted_positions) {
+            return Err(format!(
+                "nr_lifted_positions must be 1, 2, 3 or 5, got {}",
+                self.nr_lifted_positions
+            ));
+        }
+        if !(1..steps).contains(&self.front_down_position) {
+            return Err(format!(
+                "front_down_position must be at least 1 and less than steps_in_gait ({steps}), got {}",
+                self.front_down_position
+            ));
+        }
+        if !(1..=MAX_LIFT_DIV_FACTOR).contains(&self.lift_div_factor) {
+            return Err(format!(
+                "lift_div_factor must be 1 to {MAX_LIFT_DIV_FACTOR}, got {}",
+                self.lift_div_factor
+            ));
+        }
+        if !(1..steps).contains(&self.tl_div_factor) {
+            return Err(format!(
+                "tl_div_factor must be at least 1 and less than steps_in_gait ({steps}), got {}",
+                self.tl_div_factor
+            ));
+        }
+        if !(0..=MAX_HALF_LIFT_HEIGHT).contains(&self.half_lift_height) {
+            return Err(format!(
+                "half_lift_height must be 0 to {MAX_HALF_LIFT_HEIGHT}, got {}",
+                self.half_lift_height
+            ));
+        }
+        for (leg, number) in self.leg_numbers.iter().enumerate() {
+            if !(1..=steps).contains(number) {
+                return Err(format!(
+                    "{} leg number must be 1 to steps_in_gait ({steps}), got {number}",
+                    LEG_NAMES[leg]
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Run `Gait()` for a few cycles while walking straight and check how each leg moves
+    fn simulate_walking(&self) -> Result<(), String> {
+        const STRIDE: f32 = 0.04;
+        const CYCLES: usize = 4;
+        let travel = Travel {
+            forward: STRIDE,
+            left: 0.0,
+            rotation: 0.0,
+        };
+        let limits = HomeLimits::from_config(&GaitConfig::default());
+        let steps = self.steps_in_gait as usize;
+        let mut offsets = [GaitOffset::default(); 6];
+        let mut keyframes = vec![offsets];
+        let mut gait_step = 1;
+        for _ in 0..steps * CYCLES {
+            for (leg, offset) in offsets.iter_mut().enumerate() {
+                *offset = gait(
+                    self,
+                    gait_step,
+                    self.leg_numbers[leg],
+                    *offset,
+                    true,
+                    &travel,
+                    0.03,
+                    &limits,
+                );
+            }
+            keyframes.push(offsets);
+            gait_step = gait_step % self.steps_in_gait + 1;
+        }
+        let down = |keyframe: usize, leg: usize| keyframes[keyframe][leg].down >= 0.0;
+        // the first cycle starts from neutral, skip it
+        let first = steps;
+        for keyframe in first + 1..keyframes.len() {
+            let planted = (0..6)
+                .filter(|leg| down(keyframe - 1, *leg) && down(keyframe, *leg))
+                .count();
+            if planted < 3 {
+                return Err(format!(
+                    "only {planted} feet stay on the ground during gait step {}",
+                    (keyframe - 1) % steps + 1
+                ));
+            }
+        }
+        for (leg, name) in LEG_NAMES.iter().enumerate() {
+            let touchdowns: Vec<usize> = (first + 1..keyframes.len())
+                .filter(|keyframe| !down(keyframe - 1, leg) && down(*keyframe, leg))
+                .collect();
+            for cycle in 1..CYCLES {
+                let window = cycle * steps + 1..=(cycle + 1) * steps;
+                let count = touchdowns.iter().filter(|t| window.contains(t)).count();
+                if count != 1 {
+                    return Err(format!(
+                        "{name} leg touches down {count} times per cycle instead of once"
+                    ));
+                }
+            }
+            for keyframe in first + 1..keyframes.len() {
+                if down(keyframe - 1, leg) && down(keyframe, leg) {
+                    let moved =
+                        keyframes[keyframe][leg].forward - keyframes[keyframe - 1][leg].forward;
+                    let expected = -STRIDE / self.tl_div_factor as f32;
+                    if (moved - expected).abs() > 1e-5 {
+                        return Err(format!("{name} leg slips while on the ground"));
+                    }
+                }
+            }
+            // A foot coming down or lifting off while moving with the body, like on
+            // Phoenix's Tripod 6, is already or still pushing the body.
+            let body_step = -STRIDE / self.tl_div_factor as f32;
+            let with_body = |keyframe: usize| {
+                let moved = keyframes[keyframe][leg].forward - keyframes[keyframe - 1][leg].forward;
+                (moved - body_step).abs() < 1e-5
+            };
+            for touchdown in &touchdowns {
+                let touchdown = *touchdown;
+                let Some(lift_off) =
+                    (touchdown + 1..keyframes.len()).find(|keyframe| !down(*keyframe, leg))
+                else {
+                    continue;
+                };
+                let start = if with_body(touchdown) {
+                    touchdown - 1
+                } else {
+                    touchdown
+                };
+                let end = if with_body(lift_off) {
+                    lift_off
+                } else {
+                    lift_off - 1
+                };
+                let travelled = keyframes[start][leg].forward - keyframes[end][leg].forward;
+                if (travelled - STRIDE).abs() > STRIDE * 0.01 {
+                    return Err(format!(
+                        "{name} leg covers {:.0}% of its stride while on the ground instead of 100%",
+                        travelled / STRIDE * 100.0
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Walk on the engine with this table, then check that it comes to a stop
+    fn simulate_stop(&self) -> Result<(), String> {
+        const DT: f32 = 0.02;
+        let neutral = relaxed_stance();
+        let step_time = Duration::from_millis(400);
+        let mut engine = PhoenixGaitEngine::new(GaitType::PhoenixTripod8);
+        engine.start(neutral);
+        engine.table = *self;
+        let step_seconds =
+            (step_time.as_secs_f32() / self.swing_steps() as f32).max(MIN_STEP_SECONDS);
+        let cycle_ticks = (step_seconds * self.steps_in_gait as f32 / DT).ceil() as usize;
+        let walk = MoveCommand::with_optional_fields(
+            Vector2::new(0.02, 0.01),
+            10.0_f32.to_radians(),
+            step_time,
+            0.03,
+            false,
+        );
+        for _ in 0..cycle_ticks * 3 {
+            engine.tick(DT, neutral, &walk);
+        }
+        for _ in 0..cycle_ticks * 4 {
+            engine.tick(DT, neutral, &MoveCommand::default());
+            if !engine.is_active() {
+                return Ok(());
+            }
+        }
+        Err("the robot doesn't come to a stop".to_owned())
+    }
+}
+
+/// Tables of all Phoenix style gaits, the original Phoenix ones by default
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PhoenixGaitTables {
+    pub phoenix_tripod8: PhoenixGaitTable,
+    pub phoenix_tripod6: PhoenixGaitTable,
+    pub phoenix_tripple12: PhoenixGaitTable,
+    pub phoenix_tripple16: PhoenixGaitTable,
+    pub phoenix_ripple12: PhoenixGaitTable,
+    pub phoenix_wave24: PhoenixGaitTable,
+}
+
+impl Default for PhoenixGaitTables {
+    fn default() -> Self {
+        let table = |gait| phoenix_table(gait).expect("Phoenix style gait");
+        Self {
+            phoenix_tripod8: table(GaitType::PhoenixTripod8),
+            phoenix_tripod6: table(GaitType::PhoenixTripod6),
+            phoenix_tripple12: table(GaitType::PhoenixTripple12),
+            phoenix_tripple16: table(GaitType::PhoenixTripple16),
+            phoenix_ripple12: table(GaitType::PhoenixRipple12),
+            phoenix_wave24: table(GaitType::PhoenixWave24),
+        }
+    }
+}
+
+impl PhoenixGaitTables {
+    /// `None` for gaits that don't run on the Phoenix style engine
+    pub fn get(&self, gait: GaitType) -> Option<&PhoenixGaitTable> {
+        let table = match gait {
+            GaitType::PhoenixTripod8 => &self.phoenix_tripod8,
+            GaitType::PhoenixTripod6 => &self.phoenix_tripod6,
+            GaitType::PhoenixTripple12 => &self.phoenix_tripple12,
+            GaitType::PhoenixTripple16 => &self.phoenix_tripple16,
+            GaitType::PhoenixRipple12 => &self.phoenix_ripple12,
+            GaitType::PhoenixWave24 => &self.phoenix_wave24,
+            _ => return None,
+        };
+        Some(table)
+    }
+
+    fn get_mut(&mut self, gait: GaitType) -> Option<&mut PhoenixGaitTable> {
+        let table = match gait {
+            GaitType::PhoenixTripod8 => &mut self.phoenix_tripod8,
+            GaitType::PhoenixTripod6 => &mut self.phoenix_tripod6,
+            GaitType::PhoenixTripple12 => &mut self.phoenix_tripple12,
+            GaitType::PhoenixTripple16 => &mut self.phoenix_tripple16,
+            GaitType::PhoenixRipple12 => &mut self.phoenix_ripple12,
+            GaitType::PhoenixWave24 => &mut self.phoenix_wave24,
+            _ => return None,
+        };
+        Some(table)
+    }
+
+    /// Replace the table of `gait` if it passes [`PhoenixGaitTable::validate`]
+    ///
+    /// The error names the gait and what is wrong with the table.
+    /// The robot keeps walking with the old table until it stops.
+    pub fn set(&mut self, gait: GaitType, table: PhoenixGaitTable) -> Result<(), String> {
+        Self::check(gait, &table)?;
+        if let Some(current) = self.get_mut(gait) {
+            *current = table;
+        }
+        Ok(())
+    }
+
+    /// Whether [`PhoenixGaitTables::set`] would accept `table` for `gait`
+    pub fn check(gait: GaitType, table: &PhoenixGaitTable) -> Result<(), String> {
+        if phoenix_table(gait).is_none() {
+            return Err(format!(
+                "{} is not a Phoenix style gait and has no gait table",
+                gait.display_name()
+            ));
+        }
+        table
+            .validate()
+            .map_err(|error| format!("Rejected {} gait table: {error}", gait.display_name()))
+    }
+
+    /// Every table by gait
+    pub fn to_map(&self) -> BTreeMap<GaitType, PhoenixGaitTable> {
+        GaitType::ALL
+            .iter()
+            .filter_map(|gait| self.get(*gait).map(|table| (*gait, *table)))
+            .collect()
     }
 }
 
@@ -190,6 +549,8 @@ pub struct PhoenixGaitEngine {
     step_delay: f32,
     /// Latched when walking starts
     home_limits: HomeLimits,
+    /// Gait table, latched when walking starts
+    table: PhoenixGaitTable,
     output: LegPositions,
 }
 
@@ -210,6 +571,7 @@ impl PhoenixGaitEngine {
             step_elapsed: 0.0,
             step_delay: 0.0,
             home_limits: HomeLimits::from_config(&GaitConfig::default()),
+            table: phoenix_table(gait).unwrap_or(PhoenixGaitTables::default().phoenix_tripod8),
             output: origin,
         }
     }
@@ -257,9 +619,20 @@ impl PhoenixGaitEngine {
     /// Like Phoenix this assumes the legs are about at neutral.
     /// The first keyframe is reached over one gait step.
     pub fn start(&mut self, pose: &LegPositions) {
-        if phoenix_table(self.gait).is_none() {
+        let Some(default_table) = phoenix_table(self.gait) else {
             return;
-        }
+        };
+        self.table = match self.config.phoenix_gait_tables.get(self.gait) {
+            Some(table) if *table != default_table => match table.validate() {
+                Ok(()) => *table,
+                Err(error) => {
+                    // tables are checked when they are set, this is only a safety net
+                    warn!(gait = ?self.gait, %error, "Invalid gait table, using the Phoenix one");
+                    default_table
+                }
+            },
+            _ => default_table,
+        };
         self.active = true;
         self.gait_step = 1;
         self.offsets = [GaitOffset::default(); 6];
@@ -276,10 +649,11 @@ impl PhoenixGaitEngine {
     }
 
     pub fn tick(&mut self, dt: f32, neutral: &LegPositions, command: &MoveCommand) -> LegPositions {
-        let Some(table) = phoenix_table(self.gait) else {
+        if phoenix_table(self.gait).is_none() {
             self.active = false;
             return self.output;
-        };
+        }
+        let table = self.table;
         if !self.active {
             return self.output;
         }
@@ -1019,6 +1393,248 @@ mod tests {
                 }
                 previous = pose;
             }
+        }
+    }
+
+    /// Not a Phoenix gait. Like Tripod 8 with two more steps on the ground.
+    fn tripod10() -> PhoenixGaitTable {
+        PhoenixGaitTable::phoenix(70, 10, 3, 2, 2, 6, 3, [1, 6, 1, 6, 1, 6])
+    }
+
+    #[test]
+    fn original_tables_are_valid() {
+        for gait in phoenix_gaits() {
+            let table = phoenix_table(gait).unwrap();
+            assert_eq!(table.validate(), Ok(()), "{gait:?}");
+            assert_eq!(PhoenixGaitTables::default().get(gait), Some(&table));
+        }
+        assert_eq!(PhoenixGaitTables::default().get(GaitType::Ripple), None);
+        assert_eq!(tripod10().validate(), Ok(()));
+    }
+
+    #[test]
+    fn tables_with_bad_fields_are_rejected() {
+        let ripple = phoenix_table(GaitType::PhoenixRipple12).unwrap();
+        let cases: [(PhoenixGaitTable, &str); 10] = [
+            (
+                PhoenixGaitTable {
+                    steps_in_gait: 1,
+                    ..ripple
+                },
+                "steps_in_gait",
+            ),
+            (
+                PhoenixGaitTable {
+                    steps_in_gait: 100,
+                    ..ripple
+                },
+                "steps_in_gait",
+            ),
+            (
+                PhoenixGaitTable {
+                    nr_lifted_positions: 4,
+                    ..ripple
+                },
+                "nr_lifted_positions",
+            ),
+            (
+                PhoenixGaitTable {
+                    front_down_position: 0,
+                    ..ripple
+                },
+                "front_down_position",
+            ),
+            (
+                PhoenixGaitTable {
+                    lift_div_factor: 0,
+                    ..ripple
+                },
+                "lift_div_factor",
+            ),
+            (
+                PhoenixGaitTable {
+                    tl_div_factor: 0,
+                    ..ripple
+                },
+                "tl_div_factor",
+            ),
+            (
+                PhoenixGaitTable {
+                    tl_div_factor: 12,
+                    ..ripple
+                },
+                "tl_div_factor",
+            ),
+            (
+                PhoenixGaitTable {
+                    half_lift_height: -3,
+                    ..ripple
+                },
+                "half_lift_height",
+            ),
+            (
+                PhoenixGaitTable {
+                    leg_numbers: [9, 3, 5, 11, 0, 7],
+                    ..ripple
+                },
+                "left rear leg number",
+            ),
+            (
+                PhoenixGaitTable {
+                    leg_numbers: [9, 3, 5, 11, 1, 13],
+                    ..ripple
+                },
+                "right rear leg number",
+            ),
+        ];
+        for (table, field) in cases {
+            let error = table.validate().unwrap_err();
+            assert!(error.contains(field), "{error} doesn't mention {field}");
+        }
+    }
+
+    #[test]
+    fn simulation_rejects_tables_that_dont_walk() {
+        let ripple = phoenix_table(GaitType::PhoenixRipple12).unwrap();
+        // feet push for 7 steps of stride / 8: short of a full stride
+        let short = PhoenixGaitTable {
+            tl_div_factor: 7,
+            ..ripple
+        };
+        assert!(
+            short.validate().unwrap_err().contains("stride"),
+            "{:?}",
+            short.validate()
+        );
+        // every leg lifts at once
+        let all_up = PhoenixGaitTable {
+            leg_numbers: [1; 6],
+            ..ripple
+        };
+        assert!(all_up
+            .validate()
+            .unwrap_err()
+            .contains("feet stay on the ground"));
+        // tripod 8 with four legs up at once
+        let tripod = phoenix_table(GaitType::PhoenixTripod8).unwrap();
+        let four_up = PhoenixGaitTable {
+            leg_numbers: [1, 5, 1, 1, 1, 5],
+            ..tripod
+        };
+        assert!(four_up
+            .validate()
+            .unwrap_err()
+            .contains("feet stay on the ground"));
+        // the front down position is never reached so legs stay in the air
+        let wave = phoenix_table(GaitType::PhoenixWave24).unwrap();
+        let never_down = PhoenixGaitTable {
+            front_down_position: 20,
+            ..wave
+        };
+        assert!(never_down.validate().is_err());
+    }
+
+    #[test]
+    fn setting_tables_validates_them() {
+        let mut tables = PhoenixGaitTables::default();
+        let ripple = phoenix_table(GaitType::PhoenixRipple12).unwrap();
+        let bad = PhoenixGaitTable {
+            tl_div_factor: 0,
+            ..ripple
+        };
+        let error = tables.set(GaitType::PhoenixRipple12, bad).unwrap_err();
+        assert!(error.contains("phoenix ripple 12"), "{error}");
+        assert_eq!(tables, PhoenixGaitTables::default());
+        let error = tables.set(GaitType::Ripple, ripple).unwrap_err();
+        assert!(error.contains("not a Phoenix style gait"), "{error}");
+        tables.set(GaitType::PhoenixTripod8, tripod10()).unwrap();
+        assert_eq!(tables.get(GaitType::PhoenixTripod8), Some(&tripod10()));
+    }
+
+    #[test]
+    fn tables_serialize_with_leg_names() {
+        let tables = PhoenixGaitTables::default();
+        let json = serde_json::to_value(tables).unwrap();
+        // Phoenix order RR 7, RM 11, RF 3, LR 1, LM 5, LF 9
+        assert_eq!(json["phoenix_ripple12"]["leg_numbers"]["left_front"], 9);
+        assert_eq!(json["phoenix_ripple12"]["leg_numbers"]["right_rear"], 7);
+        let parsed: PhoenixGaitTables = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed, tables);
+        let map = serde_json::to_string(&tables.to_map()).unwrap();
+        let parsed: BTreeMap<GaitType, PhoenixGaitTable> = serde_json::from_str(&map).unwrap();
+        assert_eq!(parsed, tables.to_map());
+        assert_eq!(parsed.len(), 6);
+        // older configs without tables
+        let config: GaitConfig = serde_yaml::from_str("balance: true").unwrap();
+        assert_eq!(config.phoenix_gait_tables, tables);
+    }
+
+    #[test]
+    fn edited_table_applies_when_walking_starts() {
+        let neutral = relaxed_stance();
+        let gait = GaitType::PhoenixTripod8;
+        let mut engine = PhoenixGaitEngine::new(gait);
+        engine.start(neutral);
+        let command = walk_command(0.025, 0.0, 0.0);
+        for _ in 0..cycle_ticks(gait) * 2 {
+            engine.tick(DT, neutral, &command);
+        }
+        let mut config = GaitConfig::default();
+        config.phoenix_gait_tables.set(gait, tripod10()).unwrap();
+        engine.set_config(config);
+        let mut previous = engine.positions();
+        for _ in 0..cycle_ticks(gait) * 2 {
+            let pose = engine.tick(DT, neutral, &command);
+            for (now, before) in pose.as_legs().iter().zip(previous.as_legs()) {
+                assert!(distance(*now, before) < 0.012, "jumped");
+            }
+            previous = pose;
+        }
+        assert_eq!(engine.table, phoenix_table(gait).unwrap());
+        while engine.is_active() {
+            engine.tick(DT, neutral, &MoveCommand::default());
+        }
+        engine.start(neutral);
+        assert_eq!(engine.table, tripod10());
+        // walks at the speed of the new table
+        let step_seconds = STEP_TIME.as_secs_f32() / tripod10().swing_steps() as f32;
+        let expected_speed = 2.0 * 0.025 / tripod10().tl_div_factor as f32 / step_seconds;
+        for _ in 0..cycle_ticks(gait) * 3 {
+            engine.tick(DT, neutral, &command);
+        }
+        let mut measured = None;
+        for _ in 0..cycle_ticks(gait) * 2 {
+            let before = engine.positions();
+            let after = engine.tick(DT, neutral, &command);
+            let lifted_before = lifted_legs(&before, neutral);
+            let lifted_after = lifted_legs(&after, neutral);
+            for leg in 0..6 {
+                let moved = before.as_legs()[leg].x - after.as_legs()[leg].x;
+                if !lifted_before[leg] && !lifted_after[leg] && moved > 0.0 {
+                    measured = Some(moved / DT);
+                }
+            }
+        }
+        assert_relative_eq!(measured.unwrap(), expected_speed, max_relative = 0.02);
+    }
+
+    #[test]
+    fn invalid_table_in_config_falls_back_to_phoenix() {
+        let neutral = relaxed_stance();
+        let gait = GaitType::PhoenixRipple12;
+        let mut config = GaitConfig::default();
+        // skipping PhoenixGaitTables::set
+        config.phoenix_gait_tables.phoenix_ripple12.tl_div_factor = 0;
+        let mut engine = PhoenixGaitEngine::new(gait);
+        engine.set_config(config);
+        engine.start(neutral);
+        assert_eq!(engine.table, phoenix_table(gait).unwrap());
+        for _ in 0..cycle_ticks(gait) * 2 {
+            let pose = engine.tick(DT, neutral, &walk_command(0.02, 0.0, 0.0));
+            assert!(pose
+                .as_legs()
+                .iter()
+                .all(|foot| foot.coords.iter().all(|v| v.is_finite())));
         }
     }
 

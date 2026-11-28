@@ -5,6 +5,7 @@ use crate::high_five::HighFiveServiceController;
 use crate::ioc_container::IocContainer;
 use crate::lidar::LidarServiceController;
 use crate::motion_controller::gait::{GaitConfig, GaitType};
+use crate::motion_controller::phoenix::PhoenixGaitTable;
 use crate::motion_controller::walking::{
     DEFAULT_STEP_DISTANCE, DEFAULT_STEP_HEIGHT, DEFAULT_STEP_TIME, FAST_STEP_DISTANCE,
     FAST_STEP_TIME,
@@ -452,7 +453,10 @@ impl GamepadController {
             ControlCommand::WalkingConfig(config) => {
                 let previous_gait = self.walking_config.gait;
                 let previous_balance = self.walking_config.gait_config.balance;
-                self.walking_config.update_from_msg(config);
+                // the web server checks gait tables first and tells the browser
+                for error in self.walking_config.update_from_msg(config) {
+                    error!(%error, "Rejected walking config from web remote");
+                }
                 // speak like the Steam Controller does for the same changes
                 let mut announcements = vec![];
                 if self.walking_config.gait != previous_gait {
@@ -549,7 +553,9 @@ impl GamepadController {
     ) -> anyhow::Result<()> {
         let message: String = message.payload().try_to_string()?.into_owned();
         let message: WalkingConfigMsg = serde_yaml::from_str(&message)?;
-        self.walking_config.update_from_msg(message);
+        for error in self.walking_config.update_from_msg(message) {
+            error!(%error, "Rejected walking config update");
+        }
         info!("Updated walking config: {:?}", self.walking_config);
         Ok(())
     }
@@ -1127,10 +1133,16 @@ impl WalkingConfig {
             phoenix_home_position_limit_m: Some(self.gait_config.phoenix_home_position_limit_m),
             phoenix_home_rotation_limit_deg: Some(self.gait_config.phoenix_home_rotation_limit_deg),
             phoenix_balance_delay: Some(self.gait_config.phoenix_balance_delay),
+            phoenix_gait_tables: Some(self.gait_config.phoenix_gait_tables.to_map()),
         }
     }
 
-    pub fn update_from_msg(&mut self, msg: WalkingConfigMsg) {
+    /// Apply every field that is set
+    ///
+    /// Gait tables that fail validation are left out, the errors say why.
+    /// Everything else is still applied.
+    #[must_use = "rejected gait tables should be reported"]
+    pub fn update_from_msg(&mut self, msg: WalkingConfigMsg) -> Vec<String> {
         if let Some(max_step_distance_m) = msg.max_step_distance_m {
             self.max_step_distance_m = max_step_distance_m;
         }
@@ -1197,6 +1209,13 @@ impl WalkingConfig {
         if let Some(phoenix_balance_delay) = msg.phoenix_balance_delay {
             self.gait_config.phoenix_balance_delay = phoenix_balance_delay;
         }
+        let mut errors = vec![];
+        for (gait, table) in msg.phoenix_gait_tables.unwrap_or_default() {
+            if let Err(error) = self.gait_config.phoenix_gait_tables.set(gait, table) {
+                errors.push(error);
+            }
+        }
+        errors
     }
 }
 
@@ -1248,6 +1267,10 @@ pub struct WalkingConfigMsg {
     pub phoenix_home_rotation_limit_deg: Option<f32>,
     #[serde(default)]
     pub phoenix_balance_delay: Option<bool>,
+    /// Gait tables of the Phoenix style gaits to replace, by gait.
+    /// Tables that fail [`PhoenixGaitTable::validate`] are rejected.
+    #[serde(default)]
+    pub phoenix_gait_tables: Option<BTreeMap<GaitType, PhoenixGaitTable>>,
 }
 
 fn start_controller_reader() -> Receiver<InputMessage> {
@@ -1393,6 +1416,49 @@ fn controller_reader(sender: &mut Sender<InputMessage>) -> HopperResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn walking_config_rejects_bad_gait_tables_and_applies_the_rest() {
+        use crate::motion_controller::phoenix::PhoenixGaitTables;
+        let mut config = WalkingConfig::default();
+        let mut bad = PhoenixGaitTables::default().phoenix_ripple12;
+        bad.leg_numbers = [1; 6];
+        let mut tables = BTreeMap::new();
+        tables.insert(GaitType::PhoenixRipple12, bad);
+        let errors = config.update_from_msg(WalkingConfigMsg {
+            balance: Some(true),
+            phoenix_gait_tables: Some(tables),
+            ..Default::default()
+        });
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].contains("feet stay on the ground"),
+            "{}",
+            errors[0]
+        );
+        assert!(config.gait_config.balance);
+        assert_eq!(
+            config.gait_config.phoenix_gait_tables,
+            PhoenixGaitTables::default()
+        );
+    }
+
+    #[test]
+    fn walking_config_round_trips_through_yaml() {
+        let mut config = WalkingConfig::default();
+        config.gait_config.phoenix_balance_center_height_m = 0.1;
+        let errors = config.update_from_msg(WalkingConfigMsg {
+            max_balance_shift_m: Some(0.02),
+            ..Default::default()
+        });
+        assert!(errors.is_empty());
+        let yaml = serde_yaml::to_string(&config.to_msg()).unwrap();
+        let msg: WalkingConfigMsg = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(msg, config.to_msg());
+        let mut restored = WalkingConfig::default();
+        assert!(restored.update_from_msg(msg).is_empty());
+        assert_eq!(restored.gait_config, config.gait_config);
+    }
 
     fn input_message_json(button_state_field: &str) -> String {
         format!(

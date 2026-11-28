@@ -3,9 +3,11 @@
 //! Keep in sync with `web/src/protocol.ts`.
 
 use crate::motion_controller::gait::{GaitConfig, GaitType, Limit};
+use crate::motion_controller::phoenix::{PhoenixGaitTable, PhoenixGaitTables};
 use crate::motion_controller::{BodyState, DanceMove, LiftedLeg, MotionStatus};
 use crate::zenoh_remotes::remote_controller::WalkingConfigMsg;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Sent by the browser
 #[derive(Debug, Clone, Deserialize)]
@@ -101,6 +103,8 @@ pub struct Hello {
     pub face_colors: Vec<&'static str>,
     pub face_animations: Vec<&'static str>,
     pub limits: Limits,
+    /// Phoenix's own gait tables, for resetting edited ones
+    pub phoenix_default_tables: BTreeMap<GaitType, PhoenixGaitTable>,
     /// How often the browser should repeat drive and pose messages
     pub drive_repeat_ms: u64,
 }
@@ -262,7 +266,26 @@ impl WalkingConfigMsg {
                 limits.phoenix_home_rotation_limit_deg,
             ),
             phoenix_balance_delay: self.phoenix_balance_delay,
+            phoenix_gait_tables: self.phoenix_gait_tables,
         }
+    }
+}
+
+impl WalkingConfigMsg {
+    /// Drop gait tables that the robot would reject, so the browser can be told why
+    pub fn take_invalid_gait_tables(&mut self) -> Vec<String> {
+        let Some(tables) = self.phoenix_gait_tables.as_mut() else {
+            return vec![];
+        };
+        let mut errors = vec![];
+        tables.retain(|gait, table| match PhoenixGaitTables::check(*gait, table) {
+            Ok(()) => true,
+            Err(error) => {
+                errors.push(error);
+                false
+            }
+        });
+        errors
     }
 }
 
@@ -372,6 +395,7 @@ pub fn hello() -> Hello {
             "off",
         ],
         limits: LIMITS,
+        phoenix_default_tables: PhoenixGaitTables::default().to_map(),
         drive_repeat_ms: DRIVE_TIMEOUT_MS / 5,
     }
 }
@@ -411,6 +435,55 @@ mod tests {
             let message: ClientMessage = serde_json::from_value(json).unwrap();
             assert!(matches!(message, ClientMessage::Dance { .. }));
         }
+    }
+
+    #[test]
+    fn hello_has_phoenix_default_tables() {
+        let tables = hello().phoenix_default_tables;
+        assert_eq!(tables.len(), 6);
+        for (gait, table) in tables {
+            assert!(gait.is_phoenix());
+            assert_eq!(table.validate(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn invalid_gait_tables_are_taken_out_with_a_reason() {
+        let json = serde_json::json!({
+            "type": "walking_config",
+            "phoenix_gait_tables": {
+                "phoenix_ripple12": PhoenixGaitTables::default().phoenix_ripple12,
+                "phoenix_wave24": {
+                    "steps_in_gait": 24,
+                    "nr_lifted_positions": 3,
+                    "front_down_position": 2,
+                    "lift_div_factor": 2,
+                    "tl_div_factor": 0,
+                    "half_lift_height": 3,
+                    "leg_numbers": {
+                        "left_front": 9, "right_front": 21, "left_middle": 5,
+                        "right_middle": 17, "left_rear": 1, "right_rear": 13
+                    }
+                },
+                "ripple": PhoenixGaitTables::default().phoenix_ripple12,
+            }
+        });
+        let ClientMessage::WalkingConfig(mut config) = serde_json::from_value(json).unwrap() else {
+            panic!("not a walking config");
+        };
+        let errors = config.take_invalid_gait_tables();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("phoenix wave 24") && error.contains("tl_div_factor")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("not a Phoenix style gait")));
+        let tables = config.phoenix_gait_tables.unwrap();
+        assert_eq!(
+            tables.keys().collect::<Vec<_>>(),
+            [&GaitType::PhoenixRipple12]
+        );
     }
 
     #[test]

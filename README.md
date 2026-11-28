@@ -182,6 +182,32 @@ Balance settings apply right away, swing settings when the robot starts walking.
 | `phoenix_home_rotation_limit_deg` | 2 | 1 to 5 | Phoenix style gaits only: rotation part of the home limit |
 | `phoenix_balance_delay` | `false` | `true`/`false` | Phoenix style gaits only: Phoenix's `BALANCE_DELAY`, each gait step lasts 100 ms longer while balance is on |
 
+### Phoenix gait tables
+
+`phoenix_gait_tables` replaces the gait tables of the Phoenix style gaits, by gait name.
+Gaits left out keep their table. An edited table is used the next time the robot starts walking.
+Send the original table to go back to it, the web interface has a button for that.
+
+```yaml
+phoenix_gait_tables:
+  phoenix_ripple12:
+    steps_in_gait: 12
+    nr_lifted_positions: 3
+    front_down_position: 2
+    lift_div_factor: 2
+    tl_div_factor: 8
+    half_lift_height: 3
+    leg_numbers: { left_front: 9, right_front: 3, left_middle: 5, right_middle: 11, left_rear: 1, right_rear: 7 }
+```
+
+The fields are Phoenix's `StepsInGait`, `NrLiftedPos`, `FrontDownPos`, `LiftDivFactor`, `TLDivFactor`, `HalfLiftHeigth` and `GaitLegNr`.
+The robot rejects a table, logs why and keeps the old one unless:
+
+* leg numbers are 1 to `steps_in_gait`, `tl_div_factor` is at least 1 and less than `steps_in_gait`
+  and `nr_lifted_positions` is 1, 2, 3 or 5
+* in simulation every leg touches down once per cycle and covers exactly one stride while on the ground,
+  at least three feet are down at all times and the robot comes to a stop
+
 Steam Controller buttons:
 
 | button | action |

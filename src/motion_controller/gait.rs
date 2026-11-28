@@ -32,6 +32,7 @@
 //! Gaits that keep more legs on the ground therefore walk slower for the same
 //! command but are more stable.
 
+use super::phoenix::PhoenixGaitTables;
 use super::walking::MoveCommand;
 use crate::hexapod::HexapodTypes;
 use crate::ik_controller::leg_positions::LegPositions;
@@ -141,6 +142,11 @@ pub struct GaitConfig {
     /// Off by default so speeds stay comparable with the phase based gaits.
     /// Takes effect from the next gait step.
     pub phoenix_balance_delay: bool,
+    /// Gait tables of the Phoenix style gaits, Phoenix's own by default
+    ///
+    /// Change them with [`PhoenixGaitTables::set`], which rejects tables that don't walk properly.
+    /// Applied when the robot starts walking.
+    pub phoenix_gait_tables: PhoenixGaitTables,
 }
 
 /// Allowed range of a tunable setting
@@ -184,6 +190,7 @@ impl Default for GaitConfig {
             phoenix_home_position_limit_m: Self::DEFAULT_PHOENIX_HOME_POSITION_LIMIT,
             phoenix_home_rotation_limit_deg: Self::DEFAULT_PHOENIX_HOME_ROTATION_LIMIT_DEG,
             phoenix_balance_delay: false,
+            phoenix_gait_tables: PhoenixGaitTables::default(),
         }
     }
 }
@@ -321,6 +328,8 @@ impl GaitConfig {
     Copy,
     PartialEq,
     Eq,
+    PartialOrd,
+    Ord,
     Hash,
     Default,
     Serialize,
