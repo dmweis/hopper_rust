@@ -133,7 +133,7 @@ On an iPhone, *Add to Home Screen* gives it a full screen app.
   Start mapping, save the map under a name, localize against a saved map, and delete maps. The page draws the map and where Hopper is in it.
   Localizing searches the whole map for Hopper by default. Turn that off to enter a starting position instead.
   Leaving a mapping run with unsaved points asks first. After the mapping service restarts, it localizes against the last map again.
-  **Walk to a destination** by localizing on a saved map, standing Hopper up, and turning high fives off. Tap a point within 3 m, then select **Walk**. Use **Stop** to end the move.
+  **Walk to a destination** by localizing on a saved map, standing Hopper up, and turning high fives off. Tap a point up to 30 m away, then select **Walk**. Hopper follows the path the mapping service plans (drawn dashed on the map), asks for a new one every couple of seconds and walks around obstacles without turning. Use **Stop** to end the move.
   **Recordings** records raw LiDAR scans in the mapping service's HPLIDAR format for replaying offline, plus the computed poses while mapping or localizing. Recordings can be downloaded or deleted from the page.
 
 Map navigation requires both Hopper and the LiDAR mapping service to support local clearance. Hopper holds its heading and walks slowly toward the marker. It tries nearby headings up to 60° either side of the target when an obstacle blocks the direct route. If none has at least 15 cm of clearance, Hopper waits for a clear heading. It ends the attempt after eight seconds without progress and considers a destination reached within 15 cm.

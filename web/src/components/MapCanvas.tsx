@@ -8,6 +8,8 @@ interface Props {
   /** draw the robot dimmed when the pose is old or rejected */
   stale: boolean;
   target?: MapPoint | null;
+  /** planned path to draw, in the map frame */
+  path?: MapPoint[] | null;
   onPick?: (point: MapPoint) => void;
 }
 
@@ -20,10 +22,10 @@ function cssVar(element: Element, name: string) {
 }
 
 /** Top down view of the map. x forward is right, y left is up, like the map frame. */
-export function MapCanvas({ points, pose, stale, target, onPick }: Props) {
+export function MapCanvas({ points, pose, stale, target, path, onPick }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const props = useRef<Props>({ points, pose, stale });
-  props.current = { points, pose, stale, target };
+  props.current = { points, pose, stale, target, path };
   const pickOnScreen = useRef<(x: number, y: number) => MapPoint | null>(() => null);
   const onMap = useRef<(point: MapPoint) => boolean>(() => false);
   const draw = useRef<() => void>(() => {});
@@ -43,7 +45,7 @@ export function MapCanvas({ points, pose, stale, target, onPick }: Props) {
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.clearRect(0, 0, width, height);
 
-    const { points, pose, stale, target } = props.current;
+    const { points, pose, stale, target, path } = props.current;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -112,6 +114,21 @@ export function MapCanvas({ points, pose, stale, target, onPick }: Props) {
       context.fillRect(sx - size / 2, sy - size / 2, size, size);
     }
 
+    if (path && path.length > 1) {
+      context.strokeStyle = cssVar(element, "--accent");
+      context.lineWidth = 2;
+      context.lineJoin = "round";
+      context.setLineDash([6, 4]);
+      context.beginPath();
+      path.forEach(({ x_m, y_m }, index) => {
+        const [sx, sy] = toScreen(x_m, y_m);
+        if (index === 0) context.moveTo(sx, sy);
+        else context.lineTo(sx, sy);
+      });
+      context.stroke();
+      context.setLineDash([]);
+    }
+
     if (target) {
       const [sx, sy] = toScreen(target.x_m, target.y_m);
       context.fillStyle = cssVar(element, "--surface");
@@ -153,7 +170,7 @@ export function MapCanvas({ points, pose, stale, target, onPick }: Props) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => draw.current(), [points, pose, stale, target]);
+  useEffect(() => draw.current(), [points, pose, stale, target, path]);
 
   return (
     <canvas

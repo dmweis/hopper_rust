@@ -159,12 +159,24 @@ export interface NavigationTarget extends MapPoint, NavigationMap {
 }
 
 export type NavigationPhase =
-  | "idle" | "walking" | "waiting_for_clearance" | "arrived" | "blocked" | "stalled"
-  | "stopped" | "tracking_unavailable" | "robot_busy" | "goal_out_of_range";
+  | "idle" | "planning" | "walking" | "waiting_for_clearance" | "arrived" | "blocked" | "stalled"
+  | "stopped" | "tracking_unavailable" | "robot_busy" | "goal_out_of_range"
+  | "no_path" | "goal_blocked" | "goal_outside_map" | "planner_unavailable";
+
+/** Path from the mapping service's planner, in the map frame */
+export interface NavigationPlan {
+  path: MapPoint[];
+  /** where the path ends, moved to the nearest reachable free cell when goal_adjusted */
+  goal: MapPoint;
+  goal_adjusted: boolean;
+  length_m: number;
+}
 
 export interface NavigationStatus {
   phase: NavigationPhase;
   target: NavigationTarget | null;
+  /** latest plan of the current or last run */
+  plan: NavigationPlan | null;
 }
 
 export interface MappingStatus {
