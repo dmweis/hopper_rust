@@ -164,6 +164,19 @@ Settings on the walking config topic, in addition to the ones above:
 | `swing_scale` | 0.5 to 1.0 | phase based gaits only: scales how much of the cycle each leg spends in the air |
 | `vertical_lift` | 0.0 to 0.3 | phase based gaits only: portion of each swing end where the foot only moves vertically |
 
+Advanced settings. Their defaults are the values Hopper was tuned with, values outside the range are clamped on the robot.
+Balance settings apply right away, swing settings when the robot starts walking.
+
+| key | default | values | what it does |
+|---|---|---|---|
+| `max_balance_shift_m` | 0.025 | 0.0 to 0.035 | phase based gaits only: furthest balance may shift the body. More shift brings feet closer to the IK reach limit |
+| `balance_shift_speed_mps` | 0.15 | 0.05 to 0.3 | phase based gaits only: how fast balance shifts the body in m/s |
+| `balance_lookahead` | 0.25 | 0.0 to 0.5 | phase based gaits only: how far ahead balance plans, as a portion of the cycle. Never more than 0.9 of the swing time |
+| `max_balance_lookahead_s` | 0.3 | 0.1 to 0.5 | phase based gaits only: longest balance look ahead in seconds |
+| `balance_shift_penalty` | 0.05 | 0.0 to 0.2 | phase based gaits only: preference for not shifting the body |
+| `direction_deceleration_m` | 0.1 | 0.02 to 0.2 | phase based gaits only: how quickly walking slows down, in meters of half stride per cycle |
+| `rotation_deceleration_deg` | 60 | 10 to 120 | phase based gaits only: how quickly turning slows down, in degrees per cycle |
+
 Steam Controller buttons:
 
 | button | action |

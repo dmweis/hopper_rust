@@ -2,7 +2,7 @@
 //!
 //! Keep in sync with `web/src/protocol.ts`.
 
-use crate::motion_controller::gait::GaitType;
+use crate::motion_controller::gait::{GaitConfig, GaitType, Limit};
 use crate::motion_controller::{BodyState, DanceMove, LiftedLeg, MotionStatus};
 use crate::zenoh_remotes::remote_controller::WalkingConfigMsg;
 use serde::{Deserialize, Serialize};
@@ -138,6 +138,11 @@ impl Range {
         Self { min, max, step }
     }
 
+    /// Same range the robot clamps the setting to
+    const fn from_limit(limit: Limit, step: f32) -> Self {
+        Self::new(limit.min, limit.max, step)
+    }
+
     /// `None` for values that aren't finite
     pub fn clamp(&self, value: f32) -> Option<f32> {
         value.is_finite().then(|| value.clamp(self.min, self.max))
@@ -157,6 +162,13 @@ pub struct Limits {
     pub height_offset_m: Range,
     pub compliance_slope: Range,
     pub motor_speed: Range,
+    pub max_balance_shift_m: Range,
+    pub balance_shift_speed_mps: Range,
+    pub balance_lookahead: Range,
+    pub max_balance_lookahead_s: Range,
+    pub balance_shift_penalty: Range,
+    pub direction_deceleration_m: Range,
+    pub rotation_deceleration_deg: Range,
 }
 
 pub const LIMITS: Limits = Limits {
@@ -171,6 +183,16 @@ pub const LIMITS: Limits = Limits {
     height_offset_m: Range::new(-0.03, 0.05, 0.005),
     compliance_slope: Range::new(2.0, 254.0, 1.0),
     motor_speed: Range::new(1.0, 1023.0, 1.0),
+    max_balance_shift_m: Range::from_limit(GaitConfig::MAX_BALANCE_SHIFT_LIMIT, 0.001),
+    balance_shift_speed_mps: Range::from_limit(GaitConfig::BALANCE_SHIFT_SPEED_LIMIT, 0.01),
+    balance_lookahead: Range::from_limit(GaitConfig::BALANCE_LOOKAHEAD_LIMIT, 0.01),
+    max_balance_lookahead_s: Range::from_limit(
+        GaitConfig::MAX_BALANCE_LOOKAHEAD_SECONDS_LIMIT,
+        0.01,
+    ),
+    balance_shift_penalty: Range::from_limit(GaitConfig::BALANCE_SHIFT_PENALTY_LIMIT, 0.01),
+    direction_deceleration_m: Range::from_limit(GaitConfig::DIRECTION_DECELERATION_LIMIT, 0.005),
+    rotation_deceleration_deg: Range::from_limit(GaitConfig::ROTATION_DECELERATION_DEG_LIMIT, 5.0),
 };
 
 impl WalkingConfigMsg {
@@ -190,6 +212,25 @@ impl WalkingConfigMsg {
             balance_strength: clamp(self.balance_strength, limits.balance_strength),
             swing_scale: clamp(self.swing_scale, limits.swing_scale),
             vertical_lift: clamp(self.vertical_lift, limits.vertical_lift),
+            max_balance_shift_m: clamp(self.max_balance_shift_m, limits.max_balance_shift_m),
+            balance_shift_speed_mps: clamp(
+                self.balance_shift_speed_mps,
+                limits.balance_shift_speed_mps,
+            ),
+            balance_lookahead: clamp(self.balance_lookahead, limits.balance_lookahead),
+            max_balance_lookahead_s: clamp(
+                self.max_balance_lookahead_s,
+                limits.max_balance_lookahead_s,
+            ),
+            balance_shift_penalty: clamp(self.balance_shift_penalty, limits.balance_shift_penalty),
+            direction_deceleration_m: clamp(
+                self.direction_deceleration_m,
+                limits.direction_deceleration_m,
+            ),
+            rotation_deceleration_deg: clamp(
+                self.rotation_deceleration_deg,
+                limits.rotation_deceleration_deg,
+            ),
         }
     }
 }

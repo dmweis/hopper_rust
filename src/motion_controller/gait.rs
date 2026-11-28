@@ -57,28 +57,11 @@ pub(crate) const MAX_FOOT_EXCURSION: f32 = 0.07;
 const DIRECTION_ACCELERATION_FLOOR: f32 = 0.005;
 /// Smallest rate at which the rotation command speeds up in radians per cycle
 const ROTATION_ACCELERATION_FLOOR: f32 = 2.0 * PI / 180.0;
-/// Rate at which the walking command slows down in meters per cycle
-///
-/// Slowing down never pushes feet past their stride so it can be quick
-const DIRECTION_DECELERATION: f32 = 0.1;
-/// Rate at which the rotation command slows down in radians per cycle
-const ROTATION_DECELERATION: f32 = 60.0 * PI / 180.0;
 /// Legs that are less than this far through their swing window when the engine
 /// starts begin a shortened swing right away instead of waiting for the next cycle.
 /// Keeps those swings at most 1.5 times as fast as a normal one.
 const MAX_LATE_SWING_START: f32 = 1.0 / 3.0;
 const STOPPED_EPSILON: f32 = 1e-5;
-/// Furthest the balance mode may shift the body
-const MAX_BALANCE_SHIFT: f32 = 0.025;
-/// Fastest the balance mode may shift the body in meters per second
-const BALANCE_SHIFT_SPEED: f32 = 0.15;
-/// How far ahead balance mode looks, as a portion of the cycle
-const BALANCE_LOOKAHEAD: f32 = 0.25;
-/// Longest look ahead in seconds
-const MAX_BALANCE_LOOKAHEAD_SECONDS: f32 = 0.3;
-/// Small preference for not shifting, so the body doesn't wander between equally good spots.
-/// Meters of margin given up per meter of shift.
-const BALANCE_SHIFT_PENALTY: f32 = 0.05;
 /// Balance shift below which the engine counts as settled
 const BALANCE_SETTLED_SHIFT: f32 = 0.0005;
 
@@ -106,6 +89,53 @@ pub struct GaitConfig {
     /// so it doesn't scuff. Similar to the half lift positions of Phoenix.
     /// Applied when the robot starts walking.
     pub vertical_lift: f32,
+
+    // Advanced settings of the phase based gaits.
+    // Balance settings take effect right away.
+    /// Furthest balance may shift the body in meters. 0.0 to 0.035.
+    ///
+    /// A bigger shift pushes feet closer to the reach limit of the IK.
+    pub max_balance_shift_m: f32,
+    /// Fastest balance may shift the body in meters per second. 0.05 to 0.3.
+    pub balance_shift_speed_mps: f32,
+    /// How far ahead balance plans, as a portion of the cycle. 0.0 to 0.5.
+    ///
+    /// Also capped at [`GaitConfig::max_balance_lookahead_s`] and 0.9 of the swing time.
+    pub balance_lookahead: f32,
+    /// Longest look ahead of balance in seconds. 0.1 to 0.5.
+    pub max_balance_lookahead_s: f32,
+    /// Preference for not shifting, so the body doesn't wander between equally good spots.
+    /// Meters of stability margin given up per meter of shift. 0.0 to 0.2.
+    pub balance_shift_penalty: f32,
+    /// How quickly walking slows down, in meters of half stride per cycle. 0.02 to 0.2.
+    ///
+    /// Slowing down never pushes feet past their stride so it can be quick.
+    /// Speeding up always takes a full cycle and isn't tunable.
+    pub direction_deceleration_m: f32,
+    /// How quickly turning slows down, in degrees of rotation per stance per cycle. 10 to 120.
+    pub rotation_deceleration_deg: f32,
+}
+
+/// Allowed range of a tunable setting
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limit {
+    pub min: f32,
+    pub max: f32,
+}
+
+impl Limit {
+    pub const fn new(min: f32, max: f32) -> Self {
+        Self { min, max }
+    }
+
+    /// `value` clamped into the range, `default` if it isn't finite
+    pub fn clamp(&self, value: f32, default: f32) -> f32 {
+        if value.is_finite() {
+            value.clamp(self.min, self.max)
+        } else {
+            default
+        }
+    }
 }
 
 impl Default for GaitConfig {
@@ -115,6 +145,13 @@ impl Default for GaitConfig {
             balance_strength: 1.0,
             swing_scale: 1.0,
             vertical_lift: 0.0,
+            max_balance_shift_m: Self::DEFAULT_MAX_BALANCE_SHIFT,
+            balance_shift_speed_mps: Self::DEFAULT_BALANCE_SHIFT_SPEED,
+            balance_lookahead: Self::DEFAULT_BALANCE_LOOKAHEAD,
+            max_balance_lookahead_s: Self::DEFAULT_MAX_BALANCE_LOOKAHEAD_SECONDS,
+            balance_shift_penalty: Self::DEFAULT_BALANCE_SHIFT_PENALTY,
+            direction_deceleration_m: Self::DEFAULT_DIRECTION_DECELERATION,
+            rotation_deceleration_deg: Self::DEFAULT_ROTATION_DECELERATION_DEG,
         }
     }
 }
@@ -122,6 +159,74 @@ impl Default for GaitConfig {
 impl GaitConfig {
     pub const MIN_SWING_SCALE: f32 = 0.5;
     pub const MAX_VERTICAL_LIFT: f32 = 0.3;
+
+    const DEFAULT_MAX_BALANCE_SHIFT: f32 = 0.025;
+    const DEFAULT_BALANCE_SHIFT_SPEED: f32 = 0.15;
+    const DEFAULT_BALANCE_LOOKAHEAD: f32 = 0.25;
+    const DEFAULT_MAX_BALANCE_LOOKAHEAD_SECONDS: f32 = 0.3;
+    const DEFAULT_BALANCE_SHIFT_PENALTY: f32 = 0.05;
+    const DEFAULT_DIRECTION_DECELERATION: f32 = 0.1;
+    const DEFAULT_ROTATION_DECELERATION_DEG: f32 = 60.0;
+
+    pub const MAX_BALANCE_SHIFT_LIMIT: Limit = Limit::new(0.0, 0.035);
+    pub const BALANCE_SHIFT_SPEED_LIMIT: Limit = Limit::new(0.05, 0.3);
+    pub const BALANCE_LOOKAHEAD_LIMIT: Limit = Limit::new(0.0, 0.5);
+    pub const MAX_BALANCE_LOOKAHEAD_SECONDS_LIMIT: Limit = Limit::new(0.1, 0.5);
+    pub const BALANCE_SHIFT_PENALTY_LIMIT: Limit = Limit::new(0.0, 0.2);
+    pub const DIRECTION_DECELERATION_LIMIT: Limit = Limit::new(0.02, 0.2);
+    pub const ROTATION_DECELERATION_DEG_LIMIT: Limit = Limit::new(10.0, 120.0);
+
+    fn max_balance_shift(&self) -> f32 {
+        Self::MAX_BALANCE_SHIFT_LIMIT
+            .clamp(self.max_balance_shift_m, Self::DEFAULT_MAX_BALANCE_SHIFT)
+    }
+
+    fn balance_shift_speed(&self) -> f32 {
+        Self::BALANCE_SHIFT_SPEED_LIMIT.clamp(
+            self.balance_shift_speed_mps,
+            Self::DEFAULT_BALANCE_SHIFT_SPEED,
+        )
+    }
+
+    fn balance_lookahead(&self) -> f32 {
+        Self::BALANCE_LOOKAHEAD_LIMIT.clamp(self.balance_lookahead, Self::DEFAULT_BALANCE_LOOKAHEAD)
+    }
+
+    fn max_balance_lookahead_seconds(&self) -> f32 {
+        Self::MAX_BALANCE_LOOKAHEAD_SECONDS_LIMIT.clamp(
+            self.max_balance_lookahead_s,
+            Self::DEFAULT_MAX_BALANCE_LOOKAHEAD_SECONDS,
+        )
+    }
+
+    fn balance_shift_penalty(&self) -> f32 {
+        Self::BALANCE_SHIFT_PENALTY_LIMIT.clamp(
+            self.balance_shift_penalty,
+            Self::DEFAULT_BALANCE_SHIFT_PENALTY,
+        )
+    }
+
+    fn balance_strength(&self) -> f32 {
+        Limit::new(0.0, 1.0).clamp(self.balance_strength, 1.0)
+    }
+
+    /// Meters of half stride per cycle
+    fn direction_deceleration(&self) -> f32 {
+        Self::DIRECTION_DECELERATION_LIMIT.clamp(
+            self.direction_deceleration_m,
+            Self::DEFAULT_DIRECTION_DECELERATION,
+        )
+    }
+
+    /// Radians per cycle
+    fn rotation_deceleration(&self) -> f32 {
+        Self::ROTATION_DECELERATION_DEG_LIMIT
+            .clamp(
+                self.rotation_deceleration_deg,
+                Self::DEFAULT_ROTATION_DECELERATION_DEG,
+            )
+            .to_radians()
+    }
 
     fn swing_scale(&self) -> f32 {
         if self.swing_scale.is_finite() {
@@ -590,14 +695,14 @@ impl GaitEngine {
         let direction_rate = if target_direction.norm() >= self.direction.norm() {
             target_direction.norm().max(DIRECTION_ACCELERATION_FLOOR)
         } else {
-            DIRECTION_DECELERATION
+            self.config.direction_deceleration()
         } * dt
             / cycle_time;
         self.direction = move_vector_towards(self.direction, target_direction, direction_rate);
         let rotation_rate = if target_rotation.abs() >= self.rotation.abs() {
             target_rotation.abs().max(ROTATION_ACCELERATION_FLOOR)
         } else {
-            ROTATION_DECELERATION
+            self.config.rotation_deceleration()
         } * dt
             / cycle_time;
         self.rotation = move_scalar_towards(self.rotation, target_rotation, rotation_rate);
@@ -739,9 +844,10 @@ impl GaitEngine {
     /// polygons. That way the body moves away from a leg before it lifts.
     /// With a tripod, where both sets of legs alternate, this keeps the body centered.
     fn update_balance(&mut self, context: &BalanceContext, dt: f32) {
-        let target = if self.config.balance {
-            let lookahead = (context.cycle_time * BALANCE_LOOKAHEAD)
-                .min(MAX_BALANCE_LOOKAHEAD_SECONDS)
+        let config = self.config;
+        let target = if config.balance {
+            let lookahead = (context.cycle_time * config.balance_lookahead())
+                .min(config.max_balance_lookahead_seconds())
                 .min(context.swing_time * 0.9);
             let polygons: Vec<Vec<Vector2<f32>>> = [0.0, lookahead / 2.0, lookahead]
                 .iter()
@@ -752,13 +858,20 @@ impl GaitEngine {
             if polygons.is_empty() {
                 Vector2::zeros()
             } else {
-                most_stable_shift(&polygons) * self.config.balance_strength.clamp(0.0, 1.0)
+                most_stable_shift(
+                    &polygons,
+                    config.max_balance_shift(),
+                    config.balance_shift_penalty(),
+                ) * config.balance_strength()
             }
         } else {
             Vector2::zeros()
         };
-        self.balance_shift =
-            move_vector_towards(self.balance_shift, target, BALANCE_SHIFT_SPEED * dt);
+        self.balance_shift = move_vector_towards(
+            self.balance_shift,
+            target,
+            config.balance_shift_speed() * dt,
+        );
     }
 
     /// Where the grounded feet will be `ahead` seconds from now, without balance shift
@@ -800,15 +913,16 @@ struct BalanceContext {
 
 /// Body shift that maximizes the smallest stability margin over all polygons
 ///
+/// Shifts are at most `max_shift` long. `penalty` is the margin given up per meter of shift.
 /// Coarse grid search followed by a finer one around the best point.
 /// Polygons are tiny (at most 6 points) so this is cheap.
-fn most_stable_shift(polygons: &[Vec<Vector2<f32>>]) -> Vector2<f32> {
+fn most_stable_shift(polygons: &[Vec<Vector2<f32>>], max_shift: f32, penalty: f32) -> Vector2<f32> {
     let score = |shift: Vector2<f32>| {
         polygons
             .iter()
             .map(|polygon| polygon_margin(polygon, shift))
             .fold(f32::INFINITY, f32::min)
-            - shift.norm() * BALANCE_SHIFT_PENALTY
+            - shift.norm() * penalty
     };
     let mut best = Vector2::zeros();
     let mut best_score = score(best);
@@ -816,7 +930,7 @@ fn most_stable_shift(polygons: &[Vec<Vector2<f32>>]) -> Vector2<f32> {
         for x in -steps..=steps {
             for y in -steps..=steps {
                 let candidate = center + Vector2::new(x as f32, y as f32) * step;
-                if candidate.norm() > MAX_BALANCE_SHIFT {
+                if candidate.norm() > max_shift {
                     continue;
                 }
                 let candidate_score = score(candidate);
@@ -827,7 +941,10 @@ fn most_stable_shift(polygons: &[Vec<Vector2<f32>>]) -> Vector2<f32> {
             }
         }
     };
-    let coarse_step = MAX_BALANCE_SHIFT / 4.0;
+    if max_shift <= 0.0 {
+        return best;
+    }
+    let coarse_step = max_shift / 4.0;
     search(Vector2::zeros(), coarse_step, 4, &mut best);
     let center = best;
     search(center, coarse_step / 4.0, 4, &mut best);
@@ -1337,8 +1454,11 @@ mod tests {
             for _ in 0..cycle_ticks(gait) * 4 {
                 engine.tick(DT, neutral, &walk_command(0.03, 0.0, 15.0));
                 let shift = engine.balance_shift();
-                assert!(shift.norm() <= MAX_BALANCE_SHIFT + 1e-6);
-                assert!((shift - previous_shift).norm() <= BALANCE_SHIFT_SPEED * DT + 1e-6);
+                assert!(shift.norm() <= GaitConfig::DEFAULT_MAX_BALANCE_SHIFT + 1e-6);
+                assert!(
+                    (shift - previous_shift).norm()
+                        <= GaitConfig::DEFAULT_BALANCE_SHIFT_SPEED * DT + 1e-6
+                );
                 max_shift = max_shift.max(shift.norm());
                 previous_shift = shift;
             }
@@ -1541,6 +1661,216 @@ mod tests {
         };
         assert_relative_eq!(config.swing_scale(), 1.0);
         assert_relative_eq!(config.vertical_lift(), 0.0);
+    }
+
+    #[test]
+    fn advanced_defaults_match_old_constants() {
+        let config = GaitConfig::default();
+        assert_relative_eq!(config.max_balance_shift(), 0.025);
+        assert_relative_eq!(config.balance_shift_speed(), 0.15);
+        assert_relative_eq!(config.balance_lookahead(), 0.25);
+        assert_relative_eq!(config.max_balance_lookahead_seconds(), 0.3);
+        assert_relative_eq!(config.balance_shift_penalty(), 0.05);
+        assert_relative_eq!(config.direction_deceleration(), 0.1);
+        assert_relative_eq!(config.rotation_deceleration(), 60.0 * PI / 180.0);
+    }
+
+    #[test]
+    fn advanced_settings_are_clamped() {
+        let high = GaitConfig {
+            max_balance_shift_m: 1.0,
+            balance_shift_speed_mps: 10.0,
+            balance_lookahead: 2.0,
+            max_balance_lookahead_s: 5.0,
+            balance_shift_penalty: 1.0,
+            direction_deceleration_m: 1.0,
+            rotation_deceleration_deg: 1000.0,
+            ..Default::default()
+        };
+        assert_relative_eq!(high.max_balance_shift(), 0.035);
+        assert_relative_eq!(high.balance_shift_speed(), 0.3);
+        assert_relative_eq!(high.balance_lookahead(), 0.5);
+        assert_relative_eq!(high.max_balance_lookahead_seconds(), 0.5);
+        assert_relative_eq!(high.balance_shift_penalty(), 0.2);
+        assert_relative_eq!(high.direction_deceleration(), 0.2);
+        assert_relative_eq!(high.rotation_deceleration(), 120.0_f32.to_radians());
+        let low = GaitConfig {
+            max_balance_shift_m: -1.0,
+            balance_shift_speed_mps: 0.0,
+            balance_lookahead: -1.0,
+            max_balance_lookahead_s: 0.0,
+            balance_shift_penalty: -1.0,
+            direction_deceleration_m: 0.0,
+            rotation_deceleration_deg: 0.0,
+            ..Default::default()
+        };
+        assert_relative_eq!(low.max_balance_shift(), 0.0);
+        assert_relative_eq!(low.balance_shift_speed(), 0.05);
+        assert_relative_eq!(low.balance_lookahead(), 0.0);
+        assert_relative_eq!(low.max_balance_lookahead_seconds(), 0.1);
+        assert_relative_eq!(low.balance_shift_penalty(), 0.0);
+        assert_relative_eq!(low.direction_deceleration(), 0.02);
+        assert_relative_eq!(low.rotation_deceleration(), 10.0_f32.to_radians());
+        let not_finite = GaitConfig {
+            max_balance_shift_m: f32::NAN,
+            balance_shift_speed_mps: f32::INFINITY,
+            balance_lookahead: f32::NAN,
+            max_balance_lookahead_s: f32::NEG_INFINITY,
+            balance_shift_penalty: f32::NAN,
+            direction_deceleration_m: f32::NAN,
+            rotation_deceleration_deg: f32::NAN,
+            balance_strength: f32::NAN,
+            ..Default::default()
+        };
+        let defaults = GaitConfig::default();
+        assert_relative_eq!(not_finite.max_balance_shift(), defaults.max_balance_shift());
+        assert_relative_eq!(
+            not_finite.balance_shift_speed(),
+            defaults.balance_shift_speed()
+        );
+        assert_relative_eq!(not_finite.balance_lookahead(), defaults.balance_lookahead());
+        assert_relative_eq!(
+            not_finite.max_balance_lookahead_seconds(),
+            defaults.max_balance_lookahead_seconds()
+        );
+        assert_relative_eq!(
+            not_finite.balance_shift_penalty(),
+            defaults.balance_shift_penalty()
+        );
+        assert_relative_eq!(
+            not_finite.direction_deceleration(),
+            defaults.direction_deceleration()
+        );
+        assert_relative_eq!(
+            not_finite.rotation_deceleration(),
+            defaults.rotation_deceleration()
+        );
+        assert_relative_eq!(not_finite.balance_strength(), 1.0);
+    }
+
+    #[test]
+    fn older_configs_get_advanced_defaults() {
+        let config: GaitConfig = serde_yaml::from_str("balance: true\nswing_scale: 0.8").unwrap();
+        assert_eq!(
+            config,
+            GaitConfig {
+                balance: true,
+                swing_scale: 0.8,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn max_balance_shift_applies_right_away_and_smoothly() {
+        let neutral = relaxed_stance();
+        let command = walk_command(0.03, 0.0, 15.0);
+        for gait in new_gaits() {
+            let mut engine = balanced_engine(gait);
+            engine.start(neutral);
+            for _ in 0..cycle_ticks(gait) * 2 {
+                engine.tick(DT, neutral, &command);
+            }
+            let limited = 0.004;
+            engine.set_config(GaitConfig {
+                balance: true,
+                max_balance_shift_m: limited,
+                ..Default::default()
+            });
+            let speed = GaitConfig::default().balance_shift_speed();
+            // long enough to move from the old limit to the new one
+            let settle_ticks = (0.025 / (speed * DT)).ceil() as usize + 1;
+            let mut previous = engine.balance_shift();
+            for tick in 0..cycle_ticks(gait) * 3 {
+                engine.tick(DT, neutral, &command);
+                let shift = engine.balance_shift();
+                assert!(
+                    (shift - previous).norm() <= speed * DT + 1e-6,
+                    "{gait:?} jumped"
+                );
+                if tick >= settle_ticks {
+                    assert!(shift.norm() <= limited + 1e-6, "{gait:?} shift {shift:?}");
+                }
+                previous = shift;
+            }
+            assert!(engine.is_active());
+        }
+    }
+
+    #[test]
+    fn zero_balance_shift_keeps_body_centered() {
+        let neutral = relaxed_stance();
+        let mut engine = configured_engine(
+            GaitType::Ripple,
+            GaitConfig {
+                balance: true,
+                max_balance_shift_m: 0.0,
+                ..Default::default()
+            },
+        );
+        engine.start(neutral);
+        for _ in 0..cycle_ticks(GaitType::Ripple) * 3 {
+            engine.tick(DT, neutral, &walk_command(0.03, 0.0, 0.0));
+            assert_relative_eq!(engine.balance_shift().norm(), 0.0);
+        }
+    }
+
+    #[test]
+    fn balance_shift_speed_limits_shift_rate() {
+        let neutral = relaxed_stance();
+        let speed = 0.05;
+        let mut engine = configured_engine(
+            GaitType::Ripple,
+            GaitConfig {
+                balance: true,
+                balance_shift_speed_mps: speed,
+                ..Default::default()
+            },
+        );
+        engine.start(neutral);
+        let mut previous = engine.balance_shift();
+        let mut fastest: f32 = 0.0;
+        for _ in 0..cycle_ticks(GaitType::Ripple) * 3 {
+            engine.tick(DT, neutral, &walk_command(0.03, 0.0, 0.0));
+            let shift = engine.balance_shift();
+            fastest = fastest.max((shift - previous).norm() / DT);
+            previous = shift;
+        }
+        assert!(fastest <= speed + 1e-4, "shifted at {fastest} m/s");
+        assert!(fastest > speed * 0.5, "balance barely moved");
+    }
+
+    #[test]
+    fn faster_deceleration_stops_sooner() {
+        let neutral = relaxed_stance();
+        let ticks_to_stop = |config: GaitConfig| {
+            let mut engine = configured_engine(GaitType::Ripple, config);
+            engine.start(neutral);
+            for _ in 0..cycle_ticks(GaitType::Ripple) * 3 {
+                engine.tick(DT, neutral, &walk_command(0.03, 0.0, 30.0));
+            }
+            let mut ticks = 0;
+            while engine.direction.norm() > STOPPED_EPSILON
+                || engine.rotation.abs() > STOPPED_EPSILON
+            {
+                engine.tick(DT, neutral, &MoveCommand::default());
+                ticks += 1;
+                assert!(ticks < 10_000);
+            }
+            ticks
+        };
+        let slow = ticks_to_stop(GaitConfig {
+            direction_deceleration_m: 0.02,
+            rotation_deceleration_deg: 10.0,
+            ..Default::default()
+        });
+        let default = ticks_to_stop(GaitConfig::default());
+        let fast = ticks_to_stop(GaitConfig {
+            direction_deceleration_m: 0.2,
+            rotation_deceleration_deg: 120.0,
+            ..Default::default()
+        });
+        assert!(slow > default && default > fast, "{slow} {default} {fast}");
     }
 
     #[test]

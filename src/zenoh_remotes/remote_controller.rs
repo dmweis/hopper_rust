@@ -1115,6 +1115,13 @@ impl WalkingConfig {
             balance_strength: Some(self.gait_config.balance_strength),
             swing_scale: Some(self.gait_config.swing_scale),
             vertical_lift: Some(self.gait_config.vertical_lift),
+            max_balance_shift_m: Some(self.gait_config.max_balance_shift_m),
+            balance_shift_speed_mps: Some(self.gait_config.balance_shift_speed_mps),
+            balance_lookahead: Some(self.gait_config.balance_lookahead),
+            max_balance_lookahead_s: Some(self.gait_config.max_balance_lookahead_s),
+            balance_shift_penalty: Some(self.gait_config.balance_shift_penalty),
+            direction_deceleration_m: Some(self.gait_config.direction_deceleration_m),
+            rotation_deceleration_deg: Some(self.gait_config.rotation_deceleration_deg),
         }
     }
 
@@ -1149,6 +1156,27 @@ impl WalkingConfig {
         if let Some(vertical_lift) = msg.vertical_lift {
             self.gait_config.vertical_lift = vertical_lift;
         }
+        if let Some(max_balance_shift_m) = msg.max_balance_shift_m {
+            self.gait_config.max_balance_shift_m = max_balance_shift_m;
+        }
+        if let Some(balance_shift_speed_mps) = msg.balance_shift_speed_mps {
+            self.gait_config.balance_shift_speed_mps = balance_shift_speed_mps;
+        }
+        if let Some(balance_lookahead) = msg.balance_lookahead {
+            self.gait_config.balance_lookahead = balance_lookahead;
+        }
+        if let Some(max_balance_lookahead_s) = msg.max_balance_lookahead_s {
+            self.gait_config.max_balance_lookahead_s = max_balance_lookahead_s;
+        }
+        if let Some(balance_shift_penalty) = msg.balance_shift_penalty {
+            self.gait_config.balance_shift_penalty = balance_shift_penalty;
+        }
+        if let Some(direction_deceleration_m) = msg.direction_deceleration_m {
+            self.gait_config.direction_deceleration_m = direction_deceleration_m;
+        }
+        if let Some(rotation_deceleration_deg) = msg.rotation_deceleration_deg {
+            self.gait_config.rotation_deceleration_deg = rotation_deceleration_deg;
+        }
     }
 }
 
@@ -1175,6 +1203,21 @@ pub struct WalkingConfigMsg {
     pub swing_scale: Option<f32>,
     #[serde(default)]
     pub vertical_lift: Option<f32>,
+    // Advanced settings, see GaitConfig for what they do
+    #[serde(default)]
+    pub max_balance_shift_m: Option<f32>,
+    #[serde(default)]
+    pub balance_shift_speed_mps: Option<f32>,
+    #[serde(default)]
+    pub balance_lookahead: Option<f32>,
+    #[serde(default)]
+    pub max_balance_lookahead_s: Option<f32>,
+    #[serde(default)]
+    pub balance_shift_penalty: Option<f32>,
+    #[serde(default)]
+    pub direction_deceleration_m: Option<f32>,
+    #[serde(default)]
+    pub rotation_deceleration_deg: Option<f32>,
 }
 
 fn start_controller_reader() -> Receiver<InputMessage> {
