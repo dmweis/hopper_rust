@@ -62,6 +62,41 @@ const ROTATION_DECELERATION: f32 = 60.0 * PI / 180.0;
 /// starts begin a shortened swing right away instead of waiting for the next cycle
 const MAX_LATE_SWING_START: f32 = 0.6;
 const STOPPED_EPSILON: f32 = 1e-5;
+/// Furthest the balance mode may shift the body
+const MAX_BALANCE_SHIFT: f32 = 0.025;
+/// Fastest the balance mode may shift the body in meters per second
+const BALANCE_SHIFT_SPEED: f32 = 0.15;
+/// How far ahead balance mode looks, as a portion of the cycle
+const BALANCE_LOOKAHEAD: f32 = 0.25;
+/// Longest look ahead in seconds
+const MAX_BALANCE_LOOKAHEAD_SECONDS: f32 = 0.3;
+/// Small preference for not shifting, so the body doesn't wander between equally good spots.
+/// Meters of margin given up per meter of shift.
+const BALANCE_SHIFT_PENALTY: f32 = 0.05;
+/// Balance shift below which the engine counts as settled
+const BALANCE_SETTLED_SHIFT: f32 = 0.0005;
+
+/// Tunable gait parameters that apply to every gait
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct GaitConfig {
+    /// Shift the body over the feet that are on the ground
+    ///
+    /// Similar to the balance mode of Phoenix.
+    pub balance: bool,
+    /// How far towards the center of the grounded feet the body shifts.
+    /// 0.0 is no shift, 1.0 centers the body over them.
+    pub balance_strength: f32,
+}
+
+impl Default for GaitConfig {
+    fn default() -> Self {
+        Self {
+            balance: false,
+            balance_strength: 1.0,
+        }
+    }
+}
 
 #[derive(
     Debug,
@@ -296,6 +331,11 @@ pub struct GaitEngine {
     direction: Vector2<f32>,
     /// Ramped version of the commanded rotation per stance
     rotation: f32,
+    config: GaitConfig,
+    /// Body offset applied by balance mode
+    balance_shift: Vector2<f32>,
+    /// Last written positions, including the balance shift
+    output: LegPositions,
 }
 
 impl GaitEngine {
@@ -314,7 +354,24 @@ impl GaitEngine {
             legs: [leg; 6],
             direction: Vector2::zeros(),
             rotation: 0.0,
+            config: GaitConfig::default(),
+            balance_shift: Vector2::zeros(),
+            output: LegPositions::from_legs([&Point3::origin(); 6]),
         }
+    }
+
+    pub fn config(&self) -> GaitConfig {
+        self.config
+    }
+
+    /// Change tunable parameters. Takes effect on the next tick.
+    pub fn set_config(&mut self, config: GaitConfig) {
+        self.config = config;
+    }
+
+    /// Body offset currently applied by balance mode
+    pub fn balance_shift(&self) -> Vector2<f32> {
+        self.balance_shift
     }
 
     /// Currently executing gait
@@ -358,6 +415,8 @@ impl GaitEngine {
         self.active = true;
         self.direction = Vector2::zeros();
         self.rotation = 0.0;
+        self.balance_shift = Vector2::zeros();
+        self.output = *pose;
         for (index, (leg, position)) in self.legs.iter_mut().zip(pose.as_legs()).enumerate() {
             let leg_phase = pattern.leg_phase(self.phase, index);
             let progress = leg_phase / pattern.swing_fraction;
@@ -370,8 +429,9 @@ impl GaitEngine {
         }
     }
 
+    /// Last written positions
     pub fn positions(&self) -> LegPositions {
-        LegPositions::from_legs(self.legs.each_ref().map(|leg| &leg.position))
+        self.output
     }
 
     /// Advance the gait by `dt` seconds
@@ -495,7 +555,40 @@ impl GaitEngine {
             }
         }
 
+        let touchdown = neutral
+            .as_legs()
+            .map(|neutral| touchdown_rotation * neutral.xy().coords + half_stride);
+        let balance_context = BalanceContext {
+            pattern,
+            cycle_time,
+            swing_time,
+            velocity,
+            yaw_rate,
+            touchdown,
+        };
+        self.update_balance(&balance_context, dt);
+        let shifted: Vec<Point3<f32>> = self
+            .legs
+            .iter()
+            .map(|leg| {
+                Point3::new(
+                    leg.position.x - self.balance_shift.x,
+                    leg.position.y - self.balance_shift.y,
+                    leg.position.z,
+                )
+            })
+            .collect();
+        self.output = LegPositions::from_legs([
+            &shifted[0],
+            &shifted[1],
+            &shifted[2],
+            &shifted[3],
+            &shifted[4],
+            &shifted[5],
+        ]);
+
         if !moving
+            && self.balance_shift.norm() < BALANCE_SETTLED_SHIFT
             && self
                 .legs
                 .iter()
@@ -510,6 +603,152 @@ impl GaitEngine {
 
         self.positions()
     }
+
+    /// Move the balance shift towards the most stable spot for the next moment
+    ///
+    /// Predicts which feet will be on the ground now and a short time ahead
+    /// and picks the body shift that keeps the body furthest inside all of those support
+    /// polygons. That way the body moves away from a leg before it lifts.
+    /// With a tripod, where both sets of legs alternate, this keeps the body centered.
+    fn update_balance(&mut self, context: &BalanceContext, dt: f32) {
+        let target = if self.config.balance {
+            let lookahead = (context.cycle_time * BALANCE_LOOKAHEAD)
+                .min(MAX_BALANCE_LOOKAHEAD_SECONDS)
+                .min(context.swing_time * 0.9);
+            let polygons: Vec<Vec<Vector2<f32>>> = [0.0, lookahead / 2.0, lookahead]
+                .iter()
+                .map(|ahead| self.predict_support(context, *ahead))
+                .filter(|feet| feet.len() >= 3)
+                .map(|feet| convex_hull(&feet))
+                .collect();
+            if polygons.is_empty() {
+                Vector2::zeros()
+            } else {
+                most_stable_shift(&polygons) * self.config.balance_strength.clamp(0.0, 1.0)
+            }
+        } else {
+            Vector2::zeros()
+        };
+        self.balance_shift =
+            move_vector_towards(self.balance_shift, target, BALANCE_SHIFT_SPEED * dt);
+    }
+
+    /// Where the grounded feet will be `ahead` seconds from now, without balance shift
+    fn predict_support(&self, context: &BalanceContext, ahead: f32) -> Vec<Vector2<f32>> {
+        let future_phase = self.phase + ahead / context.cycle_time;
+        let body_rotation = Rotation2::new(-context.yaw_rate * ahead);
+        self.legs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, leg)| {
+                let lifting = leg.swing.map(|swing| swing.lift).unwrap_or(false);
+                let grounded_now = !lifting;
+                // settled legs and legs waiting for their next cycle won't lift soon
+                let stays_down = leg.settled || (leg.swing.is_none() && leg.in_swing_window);
+                let future_leg_phase = context.pattern.leg_phase(future_phase, index);
+                let in_swing_later = future_leg_phase < context.pattern.swing_fraction;
+                if grounded_now && (stays_down || !in_swing_later) {
+                    Some(body_rotation * (leg.position.xy().coords - context.velocity * ahead))
+                } else if lifting && !in_swing_later {
+                    // lands before then
+                    Some(context.touchdown[index])
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+}
+
+/// What balance mode needs to know about the current tick
+struct BalanceContext {
+    pattern: GaitPattern,
+    cycle_time: f32,
+    swing_time: f32,
+    velocity: Vector2<f32>,
+    yaw_rate: f32,
+    touchdown: [Vector2<f32>; 6],
+}
+
+/// Body shift that maximizes the smallest stability margin over all polygons
+///
+/// Coarse grid search followed by a finer one around the best point.
+/// Polygons are tiny (at most 6 points) so this is cheap.
+fn most_stable_shift(polygons: &[Vec<Vector2<f32>>]) -> Vector2<f32> {
+    let score = |shift: Vector2<f32>| {
+        polygons
+            .iter()
+            .map(|polygon| polygon_margin(polygon, shift))
+            .fold(f32::INFINITY, f32::min)
+            - shift.norm() * BALANCE_SHIFT_PENALTY
+    };
+    let mut best = Vector2::zeros();
+    let mut best_score = score(best);
+    let mut search = |center: Vector2<f32>, step: f32, steps: i32, best: &mut Vector2<f32>| {
+        for x in -steps..=steps {
+            for y in -steps..=steps {
+                let candidate = center + Vector2::new(x as f32, y as f32) * step;
+                if candidate.norm() > MAX_BALANCE_SHIFT {
+                    continue;
+                }
+                let candidate_score = score(candidate);
+                if candidate_score > best_score {
+                    best_score = candidate_score;
+                    *best = candidate;
+                }
+            }
+        }
+    };
+    let coarse_step = MAX_BALANCE_SHIFT / 4.0;
+    search(Vector2::zeros(), coarse_step, 4, &mut best);
+    let center = best;
+    search(center, coarse_step / 4.0, 4, &mut best);
+    best
+}
+
+/// Distance from `point` to the edge of a counter clockwise convex polygon.
+/// Negative if the point is outside.
+fn polygon_margin(polygon: &[Vector2<f32>], point: Vector2<f32>) -> f32 {
+    if polygon.len() < 3 {
+        return f32::NEG_INFINITY;
+    }
+    let mut margin = f32::INFINITY;
+    for i in 0..polygon.len() {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % polygon.len()];
+        let edge = b - a;
+        // inside is to the left of each edge
+        let signed_distance = edge.perp(&(point - a)) / edge.norm();
+        margin = margin.min(signed_distance);
+    }
+    margin
+}
+
+/// Counter clockwise convex hull (monotone chain)
+fn convex_hull(points: &[Vector2<f32>]) -> Vec<Vector2<f32>> {
+    let mut points = points.to_vec();
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    let mut hull: Vec<Vector2<f32>> = Vec::new();
+    for pass in 0..2 {
+        let start = hull.len();
+        for point in &points {
+            while hull.len() >= start + 2 {
+                let a = hull[hull.len() - 2];
+                let b = hull[hull.len() - 1];
+                if (b - a).perp(&(point - a)) <= 0.0 {
+                    hull.pop();
+                } else {
+                    break;
+                }
+            }
+            hull.push(*point);
+        }
+        hull.pop();
+        if pass == 0 {
+            points.reverse();
+        }
+    }
+    hull
 }
 
 fn swing_position(
@@ -583,63 +822,47 @@ mod tests {
         GaitType::ALL.into_iter().filter(|gait| !gait.is_original())
     }
 
+    /// Grounded feet as written, including any balance shift
     fn grounded(engine: &GaitEngine) -> Vec<Point3<f32>> {
+        let positions = engine.positions();
         engine
             .legs
             .iter()
-            .filter(|leg| leg.swing.as_ref().map(|swing| !swing.lift).unwrap_or(true))
-            .map(|leg| leg.position)
+            .zip(positions.as_legs())
+            .filter(|(leg, _)| leg.swing.as_ref().map(|swing| !swing.lift).unwrap_or(true))
+            .map(|(_, position)| *position)
             .collect()
+    }
+
+    fn balanced_engine(gait: GaitType) -> GaitEngine {
+        let mut engine = GaitEngine::new(gait);
+        engine.set_config(GaitConfig {
+            balance: true,
+            ..Default::default()
+        });
+        engine
+    }
+
+    /// Smallest stability margin while walking steadily
+    fn min_stability_margin(mut engine: GaitEngine, command: &MoveCommand) -> f32 {
+        let gait = engine.gait();
+        let neutral = relaxed_stance();
+        engine.start(neutral);
+        let mut min_margin = f32::INFINITY;
+        for tick in 0..cycle_ticks(gait) * 6 {
+            engine.tick(DT, neutral, command);
+            if tick > cycle_ticks(gait) * 2 {
+                min_margin = min_margin.min(stability_margin(&grounded(&engine)));
+            }
+        }
+        min_margin
     }
 
     /// Distance from origin to the edge of the support polygon.
     /// Negative if origin is outside of it.
     fn stability_margin(feet: &[Point3<f32>]) -> f32 {
         let points: Vec<Vector2<f32>> = feet.iter().map(|foot| foot.xy().coords).collect();
-        let hull = convex_hull(&points);
-        if hull.len() < 3 {
-            return f32::NEG_INFINITY;
-        }
-        let mut margin = f32::INFINITY;
-        for i in 0..hull.len() {
-            let a = hull[i];
-            let b = hull[(i + 1) % hull.len()];
-            let edge = b - a;
-            // hull is counter clockwise so inside is to the left
-            let signed_distance = edge.perp(&(-a)) / edge.norm();
-            margin = margin.min(signed_distance);
-        }
-        margin
-    }
-
-    fn convex_hull(points: &[Vector2<f32>]) -> Vec<Vector2<f32>> {
-        let mut points = points.to_vec();
-        points.sort_by(|a, b| {
-            a.x.partial_cmp(&b.x)
-                .unwrap()
-                .then(a.y.partial_cmp(&b.y).unwrap())
-        });
-        let mut hull: Vec<Vector2<f32>> = Vec::new();
-        for pass in 0..2 {
-            let start = hull.len();
-            for point in &points {
-                while hull.len() >= start + 2 {
-                    let a = hull[hull.len() - 2];
-                    let b = hull[hull.len() - 1];
-                    if (b - a).perp(&(point - a)) <= 0.0 {
-                        hull.pop();
-                    } else {
-                        break;
-                    }
-                }
-                hull.push(*point);
-            }
-            hull.pop();
-            if pass == 0 {
-                points.reverse();
-            }
-        }
-        hull
+        polygon_margin(&convex_hull(&points), Vector2::zeros())
     }
 
     #[test]
@@ -895,7 +1118,10 @@ mod tests {
     fn accepts_old_classic_tripod_name() {
         let gait: GaitType = serde_yaml::from_str("classic_tripod").unwrap();
         assert_eq!(gait, GaitType::OriginalTripod);
-        assert_eq!(serde_yaml::to_string(&gait).unwrap().trim(), "original_tripod");
+        assert_eq!(
+            serde_yaml::to_string(&gait).unwrap().trim(),
+            "original_tripod"
+        );
     }
 
     #[test]
@@ -903,6 +1129,121 @@ mod tests {
         let mut engine = GaitEngine::new(GaitType::Tripod);
         engine.request_gait(GaitType::OriginalTripod);
         assert_eq!(engine.gait(), GaitType::OriginalTripod);
+    }
+
+    #[test]
+    fn balance_improves_stability() {
+        for gait in new_gaits() {
+            for command in [walk_command(0.025, 0.0, 0.0), walk_command(0.02, 0.0, 10.0)] {
+                let without = min_stability_margin(GaitEngine::new(gait), &command);
+                let with = min_stability_margin(balanced_engine(gait), &command);
+                // A tripod alternates between two mirrored triangles,
+                // so the best it can do is stay centered.
+                // Wave always has five feet down and gains little.
+                let required = match gait {
+                    GaitType::Tripod => without - 0.001,
+                    GaitType::Wave => without,
+                    _ => without + 0.005,
+                };
+                assert!(
+                    with > required,
+                    "{gait:?} margin with balance {with} without {without}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn balanced_grounded_feet_never_slip() {
+        let neutral = relaxed_stance();
+        let command = walk_command(0.02, 0.015, 12.0);
+        for gait in new_gaits() {
+            let mut engine = balanced_engine(gait);
+            engine.start(neutral);
+            let mut previous = engine.positions();
+            let mut previous_grounded: Vec<bool> =
+                engine.legs.iter().map(|leg| leg.swing.is_none()).collect();
+            for _ in 0..cycle_ticks(gait) * 4 {
+                let pose = engine.tick(DT, neutral, &command);
+                let grounded: Vec<bool> =
+                    engine.legs.iter().map(|leg| leg.swing.is_none()).collect();
+                let now = pose.as_legs();
+                let before = previous.as_legs();
+                for a in 0..6 {
+                    for b in (a + 1)..6 {
+                        if grounded[a]
+                            && grounded[b]
+                            && previous_grounded[a]
+                            && previous_grounded[b]
+                        {
+                            assert_relative_eq!(
+                                horizontal_distance(now[a], now[b]),
+                                horizontal_distance(before[a], before[b]),
+                                epsilon = 1e-5
+                            );
+                        }
+                    }
+                }
+                previous = pose;
+                previous_grounded = grounded;
+            }
+        }
+    }
+
+    #[test]
+    fn balance_shift_is_bounded_and_smooth() {
+        let neutral = relaxed_stance();
+        for gait in new_gaits() {
+            let mut engine = balanced_engine(gait);
+            engine.start(neutral);
+            let mut previous_shift = engine.balance_shift();
+            let mut max_shift: f32 = 0.0;
+            for _ in 0..cycle_ticks(gait) * 4 {
+                engine.tick(DT, neutral, &walk_command(0.03, 0.0, 15.0));
+                let shift = engine.balance_shift();
+                assert!(shift.norm() <= MAX_BALANCE_SHIFT + 1e-6);
+                assert!((shift - previous_shift).norm() <= BALANCE_SHIFT_SPEED * DT + 1e-6);
+                max_shift = max_shift.max(shift.norm());
+                previous_shift = shift;
+            }
+            assert!(max_shift > 0.002, "{gait:?} balance never shifted the body");
+        }
+    }
+
+    #[test]
+    fn balanced_stop_returns_body_to_neutral() {
+        let neutral = relaxed_stance();
+        for gait in new_gaits() {
+            let mut engine = balanced_engine(gait);
+            engine.start(neutral);
+            for _ in 0..cycle_ticks(gait) * 3 {
+                engine.tick(DT, neutral, &walk_command(0.02, 0.01, 10.0));
+            }
+            let mut ticks = 0;
+            while engine.is_active() {
+                engine.tick(DT, neutral, &MoveCommand::default());
+                ticks += 1;
+                assert!(ticks < cycle_ticks(gait) * 5, "{gait:?} never stopped");
+            }
+            for (foot, neutral_foot) in engine.positions().as_legs().iter().zip(neutral.as_legs()) {
+                assert_relative_eq!(
+                    **foot,
+                    *neutral_foot,
+                    epsilon = SETTLE_DISTANCE + BALANCE_SETTLED_SHIFT
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn balance_off_does_not_shift() {
+        let neutral = relaxed_stance();
+        let mut engine = GaitEngine::new(GaitType::Wave);
+        engine.start(neutral);
+        for _ in 0..cycle_ticks(GaitType::Wave) * 2 {
+            engine.tick(DT, neutral, &walk_command(0.025, 0.0, 0.0));
+            assert_eq!(engine.balance_shift(), Vector2::zeros());
+        }
     }
 
     #[test]
@@ -927,8 +1268,8 @@ mod tests {
     fn print_gait_comparison() {
         let neutral = relaxed_stance();
         let half_stride = 0.025;
-        println!("| gait | duty factor | cycle (s) | speed (cm/s) | min legs down | min stability margin (mm) |");
-        println!("|---|---|---|---|---|---|");
+        println!("| gait | duty factor | cycle (s) | speed (cm/s) | min legs down | min stability margin (mm) | with balance (mm) |");
+        println!("|---|---|---|---|---|---|---|");
         for gait in new_gaits() {
             let pattern = gait.pattern().unwrap();
             let swing_time = STEP_TIME.as_secs_f32();
@@ -946,14 +1287,17 @@ mod tests {
                     min_margin = min_margin.min(stability_margin(&feet));
                 }
             }
+            let balanced_margin =
+                min_stability_margin(balanced_engine(gait), &walk_command(half_stride, 0.0, 0.0));
             println!(
-                "| {} | {:.2} | {:.2} | {:.1} | {} | {:.0} |",
+                "| {} | {:.2} | {:.2} | {:.1} | {} | {:.0} | {:.0} |",
                 gait.display_name(),
                 pattern.duty_factor(),
                 cycle,
                 speed * 100.0,
                 min_down,
-                min_margin * 1000.0
+                min_margin * 1000.0,
+                balanced_margin * 1000.0
             );
         }
     }
