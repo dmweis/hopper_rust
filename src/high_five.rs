@@ -75,7 +75,10 @@ impl HighFiveDetector {
             // don't high five if we just did
             return;
         }
-        self.status.is_active();
+        if !self.status.is_active() {
+            // the LiDAR can run without high fives, e.g. for mapping
+            return;
+        }
 
         // 0/360 is straight ahead
         // angle is counter clockwise if z points up

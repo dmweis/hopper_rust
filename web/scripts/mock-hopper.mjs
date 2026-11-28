@@ -119,16 +119,138 @@ const state = {
   },
   motion: { body_state: "grounded", voltage: 12.1, loop_rate_hz: 50 },
   lidar_active: false,
+  high_fives_active: false,
+  mapping: { online: true, status: null },
 };
+
+// Pretend mapping service: a 6 x 4 m room with a box in it. Hopper walks in a loop.
+const room = [];
+for (let x = -1; x <= 5; x += 0.05) room.push([x, -1], [x, 3]);
+for (let y = -1; y <= 3; y += 0.05) room.push([-1, y], [5, y]);
+for (let x = 2; x <= 2.6; x += 0.05) room.push([x, 1.2], [x, 1.8]);
+const rounded = (value) => Math.round(value * 1000) / 1000;
+const savedMaps = new Map([["workshop", [...room]]]);
+const mapper = {
+  instance: "mock-mapper",
+  generation: 0,
+  mode: "idle",
+  map_id: null,
+  points: [],
+  saved_points: 0,
+  started: 0,
+  last_pose: null,
+};
+const mapperStatus = () => {
+  const active = mapper.mode !== "idle";
+  const elapsed = Date.now() - mapper.started;
+  const tracking = !active ? "idle" : !state.lidar_active ? (mapper.last_pose ? "lost" : "waiting_for_scans") : elapsed < 2000 ? "acquiring" : "tracking";
+  return {
+    service_instance_id: mapper.instance,
+    tracker_generation: mapper.generation,
+    mode: mapper.mode,
+    map_id: mapper.map_id,
+    unsaved_changes: mapper.mode === "mapping" && mapper.points.length !== mapper.saved_points,
+    tracking,
+    scan_age_ms: state.lidar_active ? 80 : null,
+    pose_age_ms: tracking === "tracking" ? 80 : null,
+    pose_stale: tracking !== "tracking",
+    last_scan_status: tracking === "tracking" ? "accepted" : null,
+    last_quality: tracking === "tracking" ? { scan_points: 220, inliers: 210, overlap: 0.95, rmse_m: 0.02, iterations: 6 } : null,
+    consecutive_rejections: 0,
+    map_points: mapper.mode === "localization" ? savedMaps.get(mapper.map_id)?.length ?? 0 : mapper.points.length,
+    map_at_capacity: false,
+    scan_drops: 0,
+    invalid_scans: 0,
+  };
+};
+const updateMapping = () => {
+  state.mapping.status = state.mapping.online ? mapperStatus() : null;
+};
+const setMappingActive = (active) => {
+  if (active) state.lidar_active = true;
+  else if (!state.high_fives_active) state.lidar_active = false;
+};
+const replace = (mode, map_id) => {
+  mapper.generation += 1;
+  mapper.mode = mode;
+  mapper.map_id = map_id;
+  mapper.points = [];
+  mapper.saved_points = 0;
+  mapper.started = Date.now();
+  mapper.last_pose = null;
+  setMappingActive(mode !== "idle");
+};
+const mappingCommand = (command) => {
+  const unsaved = mapper.mode === "mapping" && mapper.points.length !== mapper.saved_points;
+  const leaving = ["start_mapping", "localize", "idle"].includes(command.op);
+  if (leaving && unsaved && !command.discard_unsaved) return { code: "unsaved_changes", message: "save the map or pass discard_unsaved: true" };
+  switch (command.op) {
+    case "start_mapping":
+      replace("mapping", null);
+      return null;
+    case "save_map":
+      if (mapper.mode !== "mapping") return { code: "invalid_mode", message: "save_map requires mapping mode" };
+      if (mapper.points.length < 30) return { code: "map_uninitialized", message: "no initialized map to save" };
+      if (savedMaps.has(command.map_id)) return { code: "map_exists", message: "a map with this ID already exists" };
+      savedMaps.set(command.map_id, [...mapper.points]);
+      mapper.saved_points = mapper.points.length;
+      return null;
+    case "localize":
+      if (!savedMaps.has(command.map_id)) return { code: "map_not_found", message: "no saved map has this ID" };
+      replace("localization", command.map_id);
+      return null;
+    case "idle":
+      if (mapper.mode !== "idle") replace("idle", null);
+      return null;
+    case "delete_map":
+      if (mapper.mode === "localization" && mapper.map_id === command.map_id) return { code: "map_in_use", message: "stop localizing against this map before deleting it" };
+      if (!savedMaps.delete(command.map_id)) return { code: "map_not_found", message: "no saved map has this ID" };
+      return null;
+  }
+  return { code: "invalid_request", message: `unknown op ${command.op}` };
+};
+const mapsMessage = () => ({
+  type: "mapping_maps",
+  maps: [...savedMaps].sort(([a], [b]) => a.localeCompare(b)).map(([map_id, points]) => ({ map_id, point_count: points.length })),
+});
 
 const { driver: _driver, ...defaults } = structuredClone(state.control);
 
 let lastDrive = null;
 const clients = new Set();
 const broadcast = () => {
+  updateMapping();
   const message = JSON.stringify({ type: "status", ...state });
   clients.forEach((client) => client.send(message));
 };
+
+// 5 Hz scans while the pretend LiDAR runs
+setInterval(() => {
+  if (!state.lidar_active || mapper.mode === "idle") return;
+  const t = (Date.now() - mapper.started) / 1000;
+  const pose = { x_m: 2 + 1.8 * Math.cos(t / 6), y_m: 1 + 1.2 * Math.sin(t / 6), yaw_rad: t / 6 + Math.PI / 2 };
+  const acquiring = t < 2;
+  if (!acquiring) mapper.last_pose = pose;
+  if (mapper.mode === "mapping") {
+    // map what's within 3 m
+    const seen = room.filter(([x, y]) => Math.hypot(x - pose.x_m, y - pose.y_m) < 3);
+    const known = new Set(mapper.points.map(([x, y]) => `${x},${y}`));
+    for (const point of seen) if (!known.has(`${point[0]},${point[1]}`)) mapper.points.push(point);
+  }
+  const message = JSON.stringify({
+    type: "mapping_pose",
+    pose: {
+      tracker_generation: mapper.generation,
+      mode: mapper.mode,
+      map_id: mapper.map_id,
+      pose_stale: acquiring,
+      status: acquiring ? "rejected" : "accepted",
+      pose: mapper.last_pose,
+      rejection: acquiring ? "global_ambiguous" : null,
+    },
+  });
+  clients.forEach((client) => client.send(message));
+}, 200);
 
 setInterval(() => {
   if (lastDrive && Date.now() - lastDrive > DRIVE_TIMEOUT_MS) {
@@ -192,7 +314,31 @@ server.on("connection", (socket) => {
         break;
       case "set_lidar":
         state.lidar_active = body.active;
+        if (!body.active) state.high_fives_active = false;
         break;
+      case "set_high_fives":
+        state.high_fives_active = body.active;
+        if (body.active) state.lidar_active = true;
+        break;
+      case "mapping": {
+        // the robot answers once the service does
+        const error = mappingCommand(body.command);
+        setTimeout(() => {
+          socket.send(JSON.stringify({ type: "mapping_reply", op: body.command.op, error }));
+          if (!error && ["save_map", "delete_map"].includes(body.command.op)) socket.send(JSON.stringify(mapsMessage()));
+          broadcast();
+        }, 300);
+        break;
+      }
+      case "mapping_list_maps":
+        socket.send(JSON.stringify(mapsMessage()));
+        break;
+      case "mapping_get_map": {
+        const points = body.map_id ? savedMaps.get(body.map_id) : mapper.mode === "mapping" ? mapper.points : savedMaps.get(mapper.map_id);
+        if (points?.length >= 30) socket.send(JSON.stringify({ type: "mapping_map", map_id: body.map_id ?? null, points: points.flat().map(rounded) }));
+        else socket.send(JSON.stringify({ type: "mapping_reply", op: "get_map", error: { code: body.map_id ? "map_not_found" : "map_uninitialized", message: "no map" } }));
+        break;
+      }
     }
     broadcast();
   });

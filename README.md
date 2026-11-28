@@ -95,7 +95,15 @@ On an iPhone, *Add to Home Screen* gives it a full screen app.
   On a laptop: WASD or the arrow keys walk, Q and E turn, Space stops.
 * **Settings**: gait and every walking setting from the table below, body height, servo compliance and speed, and a button that resets them all to the startup defaults.
   Settings aren't saved, so restarting the service also resets them.
-* **Actions**: moves and dances, face color and animation, sounds and speech, lidar and high fives.
+* **Actions**: moves and dances, face color and animation, sounds and speech, and separate LiDAR and high five switches.
+* **Map**: controls the [LiDAR mapping service](https://github.com/dmweis/hopper-lidar-mapping) running beside Hopper.
+  Start mapping, save the map under a name, localize against a saved map, and delete maps. The page draws the map and where Hopper is in it.
+  Localizing searches the whole map for Hopper by default. Turn that off to enter a starting position instead.
+  Leaving a mapping run with unsaved points asks first. After the mapping service restarts, it localizes against the last map again.
+
+High fives need the LiDAR, so turning high fives on also turns the LiDAR on, and turning the LiDAR off stops high fives.
+The LiDAR also turns on when the mapping service starts mapping or localizing, and off when it goes idle, unless high fives are on.
+The Steam Controller's D-pad left and the voice command switch high fives and the LiDAR together, but leave the LiDAR on while the mapping service is using it.
 
 Safety:
 
@@ -110,6 +118,10 @@ Configure it in `settings.yaml`:
 web:
   enabled: true
   listen: "0.0.0.0:8080"
+# the mapping service's zenoh prefix, service.prefix in its settings
+mapping:
+  enabled: true
+  prefix: "hopper/lidar/mapping/v1"
 ```
 
 The frontend lives in `web/` (Preact, TypeScript, Vite). `make build-docker` builds it, and `build.rs` embeds `web/dist` in the binary.

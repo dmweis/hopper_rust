@@ -1,9 +1,7 @@
 use crate::body_controller::motor_controller::{HexapodCompliance, HexapodMotorSpeed};
 use crate::error::HopperResult;
 use crate::hexapod::{HexapodTypes, LegFlags, TripodLegType};
-use crate::high_five::HighFiveServiceController;
 use crate::ioc_container::IocContainer;
-use crate::lidar::LidarServiceController;
 use crate::motion_controller::gait::{GaitConfig, GaitType};
 use crate::motion_controller::phoenix::PhoenixGaitTable;
 use crate::motion_controller::walking::{
@@ -11,6 +9,7 @@ use crate::motion_controller::walking::{
     FAST_STEP_TIME,
 };
 use crate::motion_controller::{self, SingleLegCommand};
+use crate::sensors::Sensors;
 use crate::speech::SpeechService;
 use crate::web::protocol::{ControlStatus, Driver, DRIVE_TIMEOUT_MS};
 use crate::web::{ControlCommand, ControlLink};
@@ -687,15 +686,10 @@ impl GamepadController {
             gamepad_message,
             last_gamepad_message,
         ) {
-            let high_five_controller =
-                IocContainer::global_instance().service::<HighFiveServiceController>()?;
-            let is_active = high_five_controller.is_active();
-            let desired_state = !is_active;
+            let sensors = IocContainer::global_instance().service::<Sensors>()?;
+            let desired_state = !sensors.high_fives_active();
             info!("Toggling high five controller to {}", desired_state);
-            high_five_controller.set_active(desired_state);
-            IocContainer::global_instance()
-                .service::<LidarServiceController>()?
-                .set_active(desired_state);
+            sensors.set_high_fives_with_lidar(desired_state);
         }
 
         // clamp

@@ -1,10 +1,10 @@
 use super::protocol::{self, ClientMessage, ServerMessage, Status};
 use super::{assets, ControlCommand, WebLink};
 use crate::configuration::WebConfig;
-use crate::high_five::HighFiveServiceController;
 use crate::ioc_container::IocContainer;
-use crate::lidar::LidarServiceController;
+use crate::mapping_client::MappingClient;
 use crate::motion_controller::MotionStatus;
+use crate::sensors::Sensors;
 use crate::zenoh_remotes::topic_consts::{
     FACE_ANIMATION_SUBSCRIBER, FACE_COLOR_SUBSCRIBER, FACE_RANDOM_SUBSCRIBER,
     SPEECH_PLAY_SOUND_RANDOM_SUBSCRIBER, SPEECH_SAY_ASTROMECH_RANDOM_SUBSCRIBER,
@@ -21,7 +21,10 @@ use axum::{
     Router,
 };
 use std::{net::SocketAddr, sync::Arc, time::Duration};
-use tokio::sync::{mpsc::error::TrySendError, watch};
+use tokio::sync::{
+    mpsc::{self, error::TrySendError},
+    watch,
+};
 use tracing::*;
 
 /// Number of random astromech sounds the Beeps button plays
@@ -31,6 +34,7 @@ struct AppState {
     link: WebLink,
     motion_status: watch::Receiver<MotionStatus>,
     zenoh_session: Arc<zenoh::Session>,
+    mapping: Option<MappingClient>,
 }
 
 /// Serve the web interface
@@ -41,6 +45,7 @@ pub async fn start_web_server(
     link: WebLink,
     motion_status: watch::Receiver<MotionStatus>,
     zenoh_session: Arc<zenoh::Session>,
+    mapping: Option<MappingClient>,
 ) {
     let listener = match tokio::net::TcpListener::bind(&config.listen).await {
         Ok(listener) => listener,
@@ -55,6 +60,7 @@ pub async fn start_web_server(
         link,
         motion_status,
         zenoh_session,
+        mapping,
     });
     let app = Router::new()
         .route("/ws", get(websocket_handler))
@@ -114,9 +120,13 @@ async fn websocket_handler(
 async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Result<()> {
     let mut control_status = state.link.status.clone();
     let mut motion_status = state.motion_status.clone();
+    let mut mapping_status = state.mapping.as_ref().map(MappingClient::status);
+    let mut mapping_pose = state.mapping.as_ref().map(MappingClient::pose);
     let mut status_interval = tokio::time::interval(Duration::from_secs(1));
     // whether this browser is the one driving, so a disconnect only stops its own driving
     let mut driving = false;
+    // mapping requests take a while, they answer through here so driving isn't held up
+    let (replies, mut reply_receiver) = mpsc::channel::<ServerMessage>(16);
 
     send(
         &mut socket,
@@ -149,7 +159,7 @@ async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Resul
                             ClientMessage::Stop => driving = false,
                             _ => (),
                         }
-                        handle_message(message, state).await;
+                        handle_message(message, state, &replies).await;
                     }
                     Err(error) => {
                         warn!(%error, "Bad message from web remote");
@@ -172,6 +182,25 @@ async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Resul
                     break Err(error);
                 }
             }
+            Some(()) = changed(&mut mapping_status) => {
+                if let Err(error) = send_status(&mut socket, state).await {
+                    break Err(error);
+                }
+            }
+            Some(()) = changed(&mut mapping_pose) => {
+                let pose = mapping_pose.as_mut().and_then(|pose| pose.borrow_and_update().clone());
+                if let Some(pose) = pose {
+                    let message = ServerMessage::MappingPose { pose: (*pose).clone() };
+                    if let Err(error) = send(&mut socket, &message).await {
+                        break Err(error);
+                    }
+                }
+            }
+            Some(message) = reply_receiver.recv() => {
+                if let Err(error) = send(&mut socket, &message).await {
+                    break Err(error);
+                }
+            }
             _ = status_interval.tick() => {
                 if let Err(error) = send_status(&mut socket, state).await {
                     break Err(error);
@@ -187,6 +216,16 @@ async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Resul
     result
 }
 
+/// Waits for a change, or forever when there's no receiver or its sender is gone
+async fn changed<T>(receiver: &mut Option<watch::Receiver<T>>) -> Option<()> {
+    if let Some(receiver) = receiver {
+        if receiver.changed().await.is_ok() {
+            return Some(());
+        }
+    }
+    std::future::pending().await
+}
+
 async fn send(socket: &mut WebSocket, message: &ServerMessage) -> anyhow::Result<()> {
     let json = serde_json::to_string(message)?;
     socket.send(Message::Text(json.into())).await?;
@@ -194,19 +233,25 @@ async fn send(socket: &mut WebSocket, message: &ServerMessage) -> anyhow::Result
 }
 
 async fn send_status(socket: &mut WebSocket, state: &AppState) -> anyhow::Result<()> {
-    let lidar_active = IocContainer::global_instance()
-        .service::<LidarServiceController>()
-        .ok()
-        .map(|lidar| lidar.is_active());
+    let sensors = IocContainer::global_instance().service::<Sensors>().ok();
     let status = Status {
         control: state.link.status.borrow().clone(),
         motion: *state.motion_status.borrow(),
-        lidar_active,
+        lidar_active: sensors.as_ref().map(|sensors| sensors.lidar_active()),
+        high_fives_active: sensors.as_ref().map(|sensors| sensors.high_fives_active()),
+        mapping: state
+            .mapping
+            .as_ref()
+            .map(|mapping| mapping.status().borrow().clone()),
     };
     send(socket, &ServerMessage::Status(Box::new(status))).await
 }
 
-async fn handle_message(message: ClientMessage, state: &AppState) {
+async fn handle_message(
+    message: ClientMessage,
+    state: &AppState,
+    replies: &mpsc::Sender<ServerMessage>,
+) {
     let command = match message {
         ClientMessage::Drive { x, y, yaw } => ControlCommand::Drive { x, y, yaw },
         ClientMessage::Pose {
@@ -272,19 +317,63 @@ async fn handle_message(message: ClientMessage, state: &AppState) {
             return put(state, SPEECH_PLAY_SOUND_RANDOM_SUBSCRIBER, String::new()).await;
         }
         ClientMessage::SetLidar { active } => {
-            // same as D-pad left on the Steam Controller
-            info!(active, "Web remote setting lidar and high five detection");
-            let ioc = IocContainer::global_instance();
-            match (
-                ioc.service::<HighFiveServiceController>(),
-                ioc.service::<LidarServiceController>(),
-            ) {
-                (Ok(high_five), Ok(lidar)) => {
-                    high_five.set_active(active);
-                    lidar.set_active(active);
-                }
-                _ => warn!("Lidar services not available"),
+            info!(active, "Web remote setting lidar");
+            match IocContainer::global_instance().service::<Sensors>() {
+                Ok(sensors) => sensors.set_lidar(active),
+                Err(_) => warn!("Lidar services not available"),
             }
+            return;
+        }
+        ClientMessage::SetHighFives { active } => {
+            info!(active, "Web remote setting high five detection");
+            match IocContainer::global_instance().service::<Sensors>() {
+                Ok(sensors) => sensors.set_high_fives(active),
+                Err(_) => warn!("Lidar services not available"),
+            }
+            return;
+        }
+        ClientMessage::Mapping { command } => {
+            with_mapping(
+                state,
+                replies,
+                command.op(),
+                move |mapping, replies| async move {
+                    let error = mapping.command(&command).await.err();
+                    let refresh_maps = error.is_none() && command.changes_catalog();
+                    let reply = ServerMessage::MappingReply {
+                        op: command.op(),
+                        error,
+                    };
+                    if replies.send(reply).await.is_ok() && refresh_maps {
+                        send_maps(&mapping, &replies).await;
+                    }
+                },
+            )
+            .await;
+            return;
+        }
+        ClientMessage::MappingListMaps => {
+            with_mapping(state, replies, "list_maps", |mapping, replies| async move {
+                send_maps(&mapping, &replies).await;
+            })
+            .await;
+            return;
+        }
+        ClientMessage::MappingGetMap { map_id } => {
+            with_mapping(state, replies, "get_map", |mapping, replies| async move {
+                let message = match mapping.map_points(map_id.as_deref()).await {
+                    Ok(map) => ServerMessage::MappingMap {
+                        map_id,
+                        points: map.points,
+                    },
+                    Err(error) => ServerMessage::MappingReply {
+                        op: "get_map",
+                        error: Some(error),
+                    },
+                };
+                _ = replies.send(message).await;
+            })
+            .await;
             return;
         }
     };
@@ -302,6 +391,44 @@ async fn handle_message(message: ClientMessage, state: &AppState) {
     } else if state.link.commands.send(command).await.is_err() {
         error!("Remote control loop is gone");
     }
+}
+
+/// Run a mapping service request in the background and answer through `replies`
+async fn with_mapping<F, Fut>(
+    state: &AppState,
+    replies: &mpsc::Sender<ServerMessage>,
+    op: &'static str,
+    request: F,
+) where
+    F: FnOnce(MappingClient, mpsc::Sender<ServerMessage>) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    match &state.mapping {
+        Some(mapping) => {
+            tokio::spawn(request(mapping.clone(), replies.clone()));
+        }
+        None => {
+            let message = ServerMessage::MappingReply {
+                op,
+                error: Some(crate::mapping_client::MappingError {
+                    code: "disabled".to_owned(),
+                    message: "The mapping client is turned off in Hopper's settings".to_owned(),
+                }),
+            };
+            _ = replies.send(message).await;
+        }
+    }
+}
+
+async fn send_maps(mapping: &MappingClient, replies: &mpsc::Sender<ServerMessage>) {
+    let message = match mapping.list_maps().await {
+        Ok(maps) => ServerMessage::MappingMaps { maps },
+        Err(error) => ServerMessage::MappingReply {
+            op: "list_maps",
+            error: Some(error),
+        },
+    };
+    _ = replies.send(message).await;
 }
 
 /// Pass a command to the face and speech controllers, which listen on zenoh

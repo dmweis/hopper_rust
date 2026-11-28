@@ -13,9 +13,11 @@ use hopper_rust::{
     ioc_container::IocContainer,
     lidar::start_lidar_driver,
     logging,
+    mapping_client::start_mapping_client,
     monitoring::start_monitoring_loop,
     motion_controller,
     openai::start_openai_controller,
+    sensors::Sensors,
     speech::SpeechService,
     utilities::RateTracker,
     web,
@@ -107,12 +109,27 @@ async fn main() -> Result<()> {
     let (high_five_detector, high_five_receiver, high_five_service_controller) =
         HighFiveDetector::new();
 
-    ioc_container.register(high_five_service_controller);
-
     let lidar_service_controller =
         start_lidar_driver(zenoh_session.clone(), &app_config.lidar, high_five_detector).await?;
 
-    ioc_container.register(lidar_service_controller);
+    let sensors = Sensors::new(lidar_service_controller, high_five_service_controller);
+    sensors
+        .listen_for_lidar_commands(zenoh_session.clone(), &app_config.lidar.state_topic)
+        .await?;
+    ioc_container.register(sensors.clone());
+
+    let mapping_client = if app_config.mapping.enabled {
+        match start_mapping_client(zenoh_session.clone(), &app_config.mapping, sensors).await {
+            Ok(client) => Some(client),
+            Err(error) => {
+                error!(%error, "Failed to start the mapping service client");
+                None
+            }
+        }
+    } else {
+        info!("Mapping service client disabled");
+        None
+    };
 
     start_monitoring_loop(zenoh_session.clone()).await?;
 
@@ -192,6 +209,7 @@ async fn main() -> Result<()> {
             web_link,
             motion_controller.status_receiver(),
             zenoh_session.clone(),
+            mapping_client,
         )
         .await;
     } else {
