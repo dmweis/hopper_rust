@@ -770,7 +770,7 @@ impl GamepadController {
                         "Steam button: {:?} has no counterpart on the other engine",
                         current
                     );
-                    format!("{} has no other version!", current.display_name())
+                    format!("{} has no other version", current.display_name())
                 }
             };
             announce(announcement);
@@ -844,24 +844,19 @@ impl GamepadController {
 
 fn speed_announcement(fast: bool) -> String {
     if fast {
-        "Fast walking mode!"
+        "Fast walking mode"
     } else {
-        "Regular walking mode!"
+        "Regular walking mode"
     }
     .to_owned()
 }
 
 fn gait_announcement(gait: GaitType) -> String {
-    format!("{} gait!", gait.display_name())
+    format!("{} gait", gait.display_name())
 }
 
 fn balance_announcement(balance: bool) -> String {
-    if balance {
-        "Balance on!"
-    } else {
-        "Balance off!"
-    }
-    .to_owned()
+    if balance { "Balance on" } else { "Balance off" }.to_owned()
 }
 
 /// Say something without blocking the control loop
