@@ -76,6 +76,16 @@ with `imu.serial_port: /dev/hopper_imu` and the old `[0.0, 0.0, 1.0]` axis
 automatically use the face default. To configure a different mounting, remove
 the old `imu.serial_port` setting and set `imu.up_axis` explicitly.
 
+## Odometry
+
+Hopper publishes a dead reckoned body pose on `hopper/odometry/v1` (`odometry.topic`) at 25 Hz
+for the LiDAR mapping service. Translation comes from the motion of the feet the gait keeps on the
+ground, which is only a rough guess. Yaw integrates the face IMU's gyro around the measured up
+direction while its gyro calibration is at least `odometry.min_gyro_calibration`, and the gait's
+turning otherwise. `yaw_source` says which one it is. That needs the IMU enabled with
+`HOPPER_ENABLE_IMU=1`. `imu.forward_axis` (for roll and pitch) and `imu.yaw_sign` haven't been
+checked on the robot yet: turning left should make `pose.yaw_rad` grow.
+
 ## Face tracking
 
 With face tracking on (the switch on the web interface's Actions page), Hopper turns and tilts its body to look at the nearest face it sees with the camera.

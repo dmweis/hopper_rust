@@ -17,6 +17,7 @@ use hopper_rust::{
     mapping_client::start_mapping_client,
     monitoring::start_monitoring_loop,
     motion_controller,
+    odometry::start_odometry_publisher,
     openai::start_openai_controller,
     sensors::Sensors,
     speech::SpeechService,
@@ -85,14 +86,15 @@ async fn main() -> Result<()> {
         }
     };
     let face_port = &app_config.base.face_port;
-    let (face_controller, orientation_status) = if let Some(config) = imu_config {
+    let (face_controller, orientation_status, imu_readings) = if let Some(config) = imu_config {
         let (face_controller, readings) = FaceController::open_with_imu(face_port)?;
-        let orientation = start_imu_driver(config, readings, zenoh_session.clone()).await?;
-        (face_controller, orientation)
+        let orientation = start_imu_driver(config, readings.clone(), zenoh_session.clone()).await?;
+        (face_controller, orientation, Some((config, readings)))
     } else {
         (
             FaceController::open(face_port)?,
             OrientationStatus::default(),
+            None,
         )
     };
     let ioc_container = IocContainer::global_instance();
@@ -198,6 +200,18 @@ async fn main() -> Result<()> {
         orientation_status,
     )
     .await?;
+
+    if app_config.odometry.enabled {
+        start_odometry_publisher(
+            zenoh_session.clone(),
+            &app_config.odometry,
+            imu_readings,
+            motion_controller.gait_odometry(),
+        )
+        .await?;
+    } else {
+        info!("Odometry disabled");
+    }
 
     let dance_service = motion_controller.create_dance_service();
     ioc_container.register(dance_service);
