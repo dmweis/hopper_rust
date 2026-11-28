@@ -1,7 +1,8 @@
 //! Phase based gait engine
 //!
 //! Inspired by the Phoenix hexapod code by Kurt Eckhardt (KurtE):
-//! <https://github.com/KurtE/Arduino_Phoenix_Parts>.
+//! <https://github.com/KurtE/Arduino_Phoenix_Parts>
+//! (and its PhantomX version <https://github.com/KurtE/Phantom_Phoenix>).
 //! The tripod, staggered tripod, ripple and wave gaits use Phoenix's gait tables,
 //! and the balance mode and swing settings follow ideas from it.
 //!

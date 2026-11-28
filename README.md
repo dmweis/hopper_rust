@@ -137,4 +137,7 @@ Steam Controller buttons:
 
 ### Credits
 
-The phase based and Phoenix style gaits are inspired by the gait engine of the [Phoenix hexapod code by Kurt Eckhardt (KurtE)](https://github.com/KurtE/Arduino_Phoenix_Parts).
+The phase based and Phoenix style gaits are inspired by the gait engine of the Phoenix hexapod code by Kurt Eckhardt (KurtE):
+
+* [Arduino_Phoenix_Parts](https://github.com/KurtE/Arduino_Phoenix_Parts): the Phoenix program for Arduino split into libraries, with the gait engine in `Phoenix/Phoenix_Code.h`
+* [Phantom_Phoenix](https://github.com/KurtE/Phantom_Phoenix): the Phoenix code ported to the Trossen PhantomX hexapod

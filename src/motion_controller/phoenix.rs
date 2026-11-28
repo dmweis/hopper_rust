@@ -1,7 +1,8 @@
 //! Phoenix style gait engine and balance mode
 //!
 //! Hopper's version of the gait engine of the Phoenix hexapod code by Kurt Eckhardt (KurtE),
-//! which inspired it: <https://github.com/KurtE/Arduino_Phoenix_Parts>.
+//! which inspired it: <https://github.com/KurtE/Arduino_Phoenix_Parts>
+//! (and its PhantomX version <https://github.com/KurtE/Phantom_Phoenix>).
 //! It works like Phoenix's `GaitSeq`, `Gait`, `BalCalcOneLeg` and `BalanceBody`
 //! and uses the same gait tables.
 //!
