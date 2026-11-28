@@ -524,6 +524,24 @@ impl GamepadController {
     }
 }
 
+/// Steam Controller grip paddles, by gilrs event code (0x10000 + linux key code).
+///
+/// gilrs maps these to regular buttons (the left paddle showed up as DPadLeft),
+/// so they're matched by code and counted only as paddles.
+fn steam_paddle(code: u32) -> Option<Button> {
+    match code {
+        // BTN_GEAR_DOWN, kernels before the hid-steam rework (e.g. 6.1)
+        65872 => Some(Button::LeftPaddle),
+        // BTN_GEAR_UP
+        65873 => Some(Button::RightPaddle),
+        // BTN_GRIPL, newer kernels (seen on 6.18)
+        66084 => Some(Button::LeftPaddle),
+        // BTN_GRIPR
+        66085 => Some(Button::RightPaddle),
+        _ => None,
+    }
+}
+
 fn was_button_pressed_since_last_time(
     button: Button,
     gamepad_message: &GamepadMessage,
@@ -785,33 +803,17 @@ fn controller_reader(sender: &mut Sender<InputMessage>) -> HopperResult<()> {
             gamepad_data.last_event_time = std::time::SystemTime::now().into();
             match gilrs_event.event {
                 gilrs::EventType::ButtonPressed(button, code) => {
+                    let button = steam_paddle(code.into_u32()).unwrap_or(button.into());
                     *gamepad_data
                         .button_down_event_counter
-                        .entry(button.into())
+                        .entry(button)
                         .or_default() += 1;
-
-                    // hacky hack to support paddles on the steam controller
-                    match code.into_u32() {
-                        65873_u32 => {
-                            *gamepad_data
-                                .button_down_event_counter
-                                .entry(Button::RightPaddle)
-                                .or_default() += 1;
-                        }
-                        65872_u32 => {
-                            *gamepad_data
-                                .button_down_event_counter
-                                .entry(Button::LeftPaddle)
-                                .or_default() += 1;
-                        }
-                        // ignore others
-                        _ => (),
-                    }
                 }
-                gilrs::EventType::ButtonReleased(button, _) => {
+                gilrs::EventType::ButtonReleased(button, code) => {
+                    let button = steam_paddle(code.into_u32()).unwrap_or(button.into());
                     *gamepad_data
                         .button_up_event_counter
-                        .entry(button.into())
+                        .entry(button)
                         .or_default() += 1;
                 }
                 gilrs::EventType::AxisChanged(axis, value, _) => {
@@ -915,6 +917,17 @@ mod tests {
             serde_json::from_str(&input_message_json("button_down")).unwrap();
         assert!(is_button_down(Button::South, &message.gamepads[&0]));
         assert!(!is_button_down(Button::East, &message.gamepads[&0]));
+    }
+
+    #[test]
+    fn maps_steam_paddle_codes_from_old_and_new_kernels() {
+        assert_eq!(steam_paddle(65872), Some(Button::LeftPaddle));
+        assert_eq!(steam_paddle(65873), Some(Button::RightPaddle));
+        assert_eq!(steam_paddle(66084), Some(Button::LeftPaddle));
+        assert_eq!(steam_paddle(66085), Some(Button::RightPaddle));
+        // DPadLeft and A stay regular buttons
+        assert_eq!(steam_paddle(66082), None);
+        assert_eq!(steam_paddle(65840), None);
     }
 
     #[test]
