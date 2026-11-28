@@ -158,10 +158,12 @@ pub struct ElevenLabsTtsClient {
 
 impl ElevenLabsTtsClient {
     pub fn new(api_key: String) -> Self {
-        ElevenLabsTtsClient {
-            client: reqwest::Client::new(),
-            api_key,
-        }
+        // without a timeout a request ElevenLabs never answers hangs forever
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .expect("Failed to build ElevenLabs HTTP client");
+        ElevenLabsTtsClient { client, api_key }
     }
 
     pub async fn tts(&self, text: &str, voice_id: &str) -> Result<Bytes> {

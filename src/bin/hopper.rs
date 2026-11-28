@@ -192,9 +192,17 @@ async fn main() -> Result<()> {
         //     .play_sound("hopper_sounds/windows_startup.wav")
         //     .await
         //     .unwrap();
-        speech_service
-            .say_eleven_with_default_voice("Hopper ready")
-            .await?;
+        // don't let a TTS failure keep the controller from starting
+        match tokio::time::timeout(
+            Duration::from_secs(15),
+            speech_service.say_eleven_with_default_voice("Hopper ready"),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!("Failed to announce ready: {error:#}"),
+            Err(_) => warn!("Timed out announcing ready"),
+        }
         // speech_service.say_home_speak("Hopper ready").await.unwrap();
     }
 

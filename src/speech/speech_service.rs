@@ -186,8 +186,14 @@ impl SpeechService {
         let eleven_labs_client =
             super::eleven_labs_client::ElevenLabsTtsClient::new(eleven_labs_api_key);
 
-        let voices = eleven_labs_client.voices().await?;
-        let voice_name_to_voice_id_table = voices.name_to_id_table();
+        // ElevenLabs is optional: an invalid key shouldn't stop hopper from starting
+        let voice_name_to_voice_id_table = match eleven_labs_client.voices().await {
+            Ok(voices) => voices.name_to_id_table(),
+            Err(error) => {
+                warn!("Failed to load ElevenLabs voices, ElevenLabs TTS unavailable: {error:#}");
+                Default::default()
+            }
+        };
 
         let audio_cache = match cache_dir_path {
             Some(path) => Some(AudioCache::new(path)?),
