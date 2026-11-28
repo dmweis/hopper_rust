@@ -19,7 +19,7 @@ use nalgebra::Vector3;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{channel, Sender};
 use tracing::*;
-use zenoh::prelude::r#async::*;
+use zenoh::Session;
 
 use crate::{configuration::ImuConfig, error::HopperError};
 
@@ -145,7 +145,6 @@ pub async fn start_imu_driver(
 
     let telemetry_publisher = zenoh_session
         .declare_publisher(config.status_topic.clone())
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -172,11 +171,7 @@ pub async fn start_imu_driver(
                         "upside_down": upside_down,
                         "reading": reading,
                     });
-                    if let Err(error) = telemetry_publisher
-                        .put(telemetry.to_string())
-                        .res()
-                        .await
-                    {
+                    if let Err(error) = telemetry_publisher.put(telemetry.to_string()).await {
                         error!("Failed to publish IMU telemetry: {}", error);
                     }
                 }
@@ -264,7 +259,11 @@ mod tests {
         feed(&mut detector, Vector3::new(0.0, 0.0, -GRAVITY), 50);
         assert!(detector.upside_down);
         // 110 degrees tilt is between righted (100) and upside down (125)
-        let between = Vector3::new(GRAVITY * 110.0_f32.to_radians().sin(), 0.0, GRAVITY * 110.0_f32.to_radians().cos());
+        let between = Vector3::new(
+            GRAVITY * 110.0_f32.to_radians().sin(),
+            0.0,
+            GRAVITY * 110.0_f32.to_radians().cos(),
+        );
         assert!(feed(&mut detector, between, 50));
         // fully upright clears the state
         assert!(!feed(&mut detector, Vector3::new(0.0, 0.0, GRAVITY), 50));

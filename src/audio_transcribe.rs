@@ -5,11 +5,14 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tempdir::TempDir;
 use tokio::select;
-use zenoh::prelude::r#async::*;
 
 use crate::{
     error::HopperError,
-    zenoh_remotes::topic_consts::{HOPPER_OPENAI_VOICE_COMMAND_SUBSCRIBER, OPENAI_DIAGNOSTICS_TRANSCRIPT}, openai::OpenAiService, ioc_container::IocContainer,
+    ioc_container::IocContainer,
+    openai::OpenAiService,
+    zenoh_remotes::topic_consts::{
+        HOPPER_OPENAI_VOICE_COMMAND_SUBSCRIBER, OPENAI_DIAGNOSTICS_TRANSCRIPT,
+    },
 };
 
 const VOICE_TO_TEXT_TRANSCRIBE_MODEL: &str = "whisper-1";
@@ -24,20 +27,17 @@ pub async fn start_audio_transcribe_service(
 
     let audio_command_subscriber = zenoh_session
         .declare_subscriber(HOPPER_OPENAI_VOICE_COMMAND_SUBSCRIBER)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
-    
-
     // this is because of the transcribe future not being send
-    tokio::spawn(async move  {
+    tokio::spawn(async move {
         loop {
             let res: anyhow::Result<()> = async {
                     select! {
                         audio_command_msg = audio_command_subscriber.recv_async() => {
-                            let audio_command_msg = audio_command_msg?;
-                            let audio_command_msg_json: String = audio_command_msg.value.try_into()?;
+                            let audio_command_msg = audio_command_msg.map_err(HopperError::ZenohError)?;
+                            let audio_command_msg_json: String = audio_command_msg.payload().try_to_string()?.into_owned();
                             let encoded_audio_command: Base64AudioMessage = serde_json::from_str(&audio_command_msg_json)?;
                             let audio_command: DecodedAudioMessage = encoded_audio_command.try_into()?;
                             let text = transcribe(audio_command, "Audio command for a hexapod robot called Hopper", &client).await?;
@@ -50,7 +50,7 @@ pub async fn start_audio_transcribe_service(
                                 zenoh_session.put(
                                     OPENAI_DIAGNOSTICS_TRANSCRIPT,
                                     text,
-                                ).res().await.map_err(HopperError::ZenohError)?;
+                                ).await.map_err(HopperError::ZenohError)?;
 
                         }
                     }

@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use dynamixel_driver::*;
 use std::{collections::VecDeque, time::Duration};
 use tracing::*;
-use zenoh::publication::Publisher;
+use zenoh::pubsub::Publisher;
 
 const RETRY_COUNT: u32 = 3;
 

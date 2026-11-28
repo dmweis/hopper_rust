@@ -14,7 +14,6 @@ use tokio::sync::{
     Mutex as TokioMutex,
 };
 use tracing::*;
-use zenoh::prelude::r#async::*;
 use zenoh::Session as ZenohSession;
 
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
@@ -39,7 +38,10 @@ fn hash_azure_tts(
     // TODO: hash the type not the json
     hasher.update(serde_json::to_string(&voice.gender).unwrap());
     let hashed = hasher.finalize();
-    let hashed = hashed.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let hashed = hashed
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     format!("{}-{}", voice.name, hashed)
 }
 
@@ -49,7 +51,10 @@ fn hash_eleven_labs_tts(text: &str, voice_id: &str) -> String {
     hasher.update(voice_id);
     hasher.update(AZURE_FORMAT_VERSION.to_be_bytes());
     let hashed = hasher.finalize();
-    let hashed = hashed.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let hashed = hashed
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     format!("eleven-{}", hashed)
 }
 
@@ -461,7 +466,6 @@ impl SpeechService {
             .service::<Arc<ZenohSession>>()?
             // hardcoded path for my zenoh to mqtt relay
             .put("z_home_speak/say/eleven/voice/Natasha", text)
-            .res()
             .await
             .map_err(HopperError::ZenohError)?;
         Ok(())

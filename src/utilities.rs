@@ -4,8 +4,7 @@ use std::{
 };
 
 use serde::Serialize;
-use zenoh::prelude::r#async::*;
-use zenoh::publication::Publisher;
+use zenoh::pubsub::Publisher;
 
 use crate::error::{HopperError, HopperResult};
 
@@ -77,7 +76,6 @@ impl RateTracker {
             let json = serde_json::to_string(&report)?;
             self.publisher
                 .put(json)
-                .res()
                 .await
                 .map_err(HopperError::ZenohError)?;
 

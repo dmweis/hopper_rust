@@ -22,7 +22,6 @@ use std::time::Duration;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tracing::*;
-use zenoh::prelude::r#async::*;
 
 pub enum ScheduledCommand {
     MoveCommand(MoveCommand),
@@ -85,31 +84,26 @@ pub async fn simple_zenoh_controller(
     info!("Starting simple zenoh controller");
     let stance_subscriber = zenoh_session
         .declare_subscriber(STANCE_SUBSCRIBER)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let gamepad_subscriber = zenoh_session
         .declare_subscriber(REMOTE_CONTROL_SUBSCRIBER)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let walking_config_subscriber = zenoh_session
         .declare_subscriber(WALKING_CONFIG_SUBSCRIBER)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let compliance_slope_subscriber = zenoh_session
         .declare_subscriber(COMPLIANCE_SLOPE_SUBSCRIBER)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let body_motor_speed_subscriber = zenoh_session
         .declare_subscriber(BODY_MOTOR_SPEED_SUBSCRIBER)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -126,25 +120,25 @@ pub async fn simple_zenoh_controller(
         tokio::select! {
             sample = stance_subscriber.recv_async() => {
                 trace!("got new message");
-                let sample = sample?;
+                let sample = sample.map_err(HopperError::ZenohError)?;
                 handle_stance_command(sample, motion_controller).await?;
             }
             sample = compliance_slope_subscriber.recv_async() => {
-                let sample = sample?;
+                let sample = sample.map_err(HopperError::ZenohError)?;
                 handle_compliance_slope_command(sample, motion_controller).await?;
             }
             sample = body_motor_speed_subscriber.recv_async() => {
-                let sample = sample?;
+                let sample = sample.map_err(HopperError::ZenohError)?;
                 handle_body_motor_speed_command(sample, motion_controller).await?;
             }
             sample = walking_config_subscriber.recv_async() => {
-                let sample = sample?;
+                let sample = sample.map_err(HopperError::ZenohError)?;
                 gamepad_controller.handle_walking_config_update(sample).await?;
                 gamepad_controller.publish_walking_config(&zenoh_session).await?;
             }
             gamepad_message = gamepad_subscriber.recv_async() => {
                 trace!("got new gamepad message");
-                let gamepad_message = gamepad_message?;
+                let gamepad_message = gamepad_message.map_err(HopperError::ZenohError)?;
                 gamepad_controller.handle_gamepad_command_zenoh(gamepad_message, motion_controller, &mut last_gamepad_message).await?;
             }
             controller_message = controller_reader.recv() => {
@@ -172,7 +166,7 @@ async fn handle_stance_command(
     message: zenoh::sample::Sample,
     controller: &mut motion_controller::MotionController,
 ) -> anyhow::Result<()> {
-    let command: String = message.value.try_into()?;
+    let command: String = message.payload().try_to_string()?.into_owned();
     if &command.to_lowercase() == "stand" {
         controller.set_body_state(motion_controller::BodyState::Standing);
     } else if &command.to_lowercase() == "ground" {
@@ -203,7 +197,7 @@ async fn handle_compliance_slope_command(
     message: zenoh::sample::Sample,
     controller: &mut motion_controller::MotionController,
 ) -> anyhow::Result<()> {
-    let command: String = message.value.try_into()?;
+    let command: String = message.payload().try_to_string()?.into_owned();
     let command: HexapodCompliance = serde_json::from_str(&command)?;
     controller.set_body_compliance_slpe(command);
     Ok(())
@@ -213,7 +207,7 @@ async fn handle_body_motor_speed_command(
     message: zenoh::sample::Sample,
     controller: &mut motion_controller::MotionController,
 ) -> anyhow::Result<()> {
-    let command: String = message.value.try_into()?;
+    let command: String = message.payload().try_to_string()?.into_owned();
     let command: HexapodMotorSpeed = serde_json::from_str(&command)?;
     controller.set_body_motor_speed(command);
     Ok(())
@@ -259,7 +253,7 @@ impl GamepadController {
         &mut self,
         message: zenoh::sample::Sample,
     ) -> anyhow::Result<()> {
-        let message: String = message.value.try_into()?;
+        let message: String = message.payload().try_to_string()?.into_owned();
         let message: WalkingConfigMsg = serde_yaml::from_str(&message)?;
         self.walking_config.update_from_msg(message);
         info!("Updated walking config: {:?}", self.walking_config);
@@ -270,7 +264,6 @@ impl GamepadController {
         let message = serde_yaml::to_string(&self.walking_config).unwrap();
         zenoh_session
             .put(HOPPER_WALKING_CONFIG_PUBLISHER, message)
-            .res()
             .await
             .map_err(HopperError::ZenohError)?;
         Ok(())
@@ -282,7 +275,7 @@ impl GamepadController {
         controller: &mut motion_controller::MotionController,
         last_gamepad_message: &mut Option<InputMessage>,
     ) -> anyhow::Result<()> {
-        let gamepad_message: String = gamepad_message.value.try_into()?;
+        let gamepad_message: String = gamepad_message.payload().try_to_string()?.into_owned();
         let gamepad_message: InputMessage = serde_json::from_str(&gamepad_message)?;
         self.handle_gamepad_command(gamepad_message, controller, last_gamepad_message)
             .await

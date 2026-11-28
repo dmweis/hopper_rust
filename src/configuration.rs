@@ -121,14 +121,34 @@ impl HopperZenohConfig {
         } else {
             ZenohConfig::default()
         };
-        if !self.connect.is_empty() {
-            config.connect.endpoints = self.connect.clone();
-        }
-        if !self.listen.is_empty() {
-            config.listen.endpoints = self.listen.clone();
-        }
+        apply_endpoints(&mut config, &self.connect, &self.listen)?;
         Ok(config)
     }
+}
+
+/// Override the connect/listen endpoints of a zenoh config.
+///
+/// Empty lists leave the corresponding setting untouched.
+pub fn apply_endpoints(
+    config: &mut ZenohConfig,
+    connect: &[zenoh_config::EndPoint],
+    listen: &[zenoh_config::EndPoint],
+) -> anyhow::Result<()> {
+    fn to_json(endpoints: &[zenoh_config::EndPoint]) -> anyhow::Result<String> {
+        let endpoints: Vec<String> = endpoints.iter().map(|e| e.to_string()).collect();
+        Ok(serde_json::to_string(&endpoints)?)
+    }
+    if !connect.is_empty() {
+        config
+            .insert_json5("connect/endpoints", &to_json(connect)?)
+            .map_err(HopperError::ZenohError)?;
+    }
+    if !listen.is_empty() {
+        config
+            .insert_json5("listen/endpoints", &to_json(listen)?)
+            .map_err(HopperError::ZenohError)?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -155,5 +175,25 @@ mod tests {
             .build()
             .unwrap();
         builder.try_deserialize::<HopperConfig>().unwrap();
+    }
+
+    #[test]
+    fn test_zenoh_config_endpoints() {
+        let hopper_config = Config::builder()
+            .add_source(config::File::from_str(
+                DEFAULT_CONFIG,
+                config::FileFormat::Yaml,
+            ))
+            .build()
+            .unwrap()
+            .try_deserialize::<HopperConfig>()
+            .unwrap();
+        let zenoh_config = hopper_config.zenoh.get_zenoh_config().unwrap();
+
+        let connect = zenoh_config.get_json("connect/endpoints").unwrap();
+        assert!(connect.contains("tcp/homepi:7447"), "{connect}");
+        assert!(connect.contains("udp/dork:7448"), "{connect}");
+        let listen = zenoh_config.get_json("listen/endpoints").unwrap();
+        assert!(listen.contains("tcp/0.0.0.0:7447"), "{listen}");
     }
 }

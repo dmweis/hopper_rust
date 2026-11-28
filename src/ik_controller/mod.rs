@@ -35,7 +35,7 @@ impl IkController {
     pub fn new(
         body_controller: Box<dyn BodyController>,
         body_configuration: HopperConfig,
-        pose_publisher: zenoh::publication::Publisher<'static>,
+        pose_publisher: zenoh::pubsub::Publisher<'static>,
     ) -> Box<Self> {
         let pose_publisher = ZenohPosePublisher::new(pose_publisher);
 

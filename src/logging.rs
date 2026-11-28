@@ -1,6 +1,9 @@
 use std::sync::Arc;
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
-use zenoh::{prelude::r#async::*, Session as ZenohSession};
+use zenoh::{
+    qos::{CongestionControl, Priority},
+    Session as ZenohSession,
+};
 
 use crate::error::HopperError;
 use crate::ioc_container::IocContainer;
@@ -96,16 +99,11 @@ async fn publisher_loop(
             .declare_publisher(topic.to_owned())
             .congestion_control(CongestionControl::Drop)
             .priority(Priority::DataLow)
-            .res()
             .await
             .map_err(HopperError::ZenohError)?;
 
         while let Some(data) = receiver.recv().await {
-            publisher
-                .put(data)
-                .res()
-                .await
-                .map_err(HopperError::ZenohError)?;
+            publisher.put(data).await.map_err(HopperError::ZenohError)?;
         }
     } else {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;

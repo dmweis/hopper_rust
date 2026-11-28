@@ -6,7 +6,6 @@ use async_openai::{config::OpenAIConfig, Client};
 use std::sync::{atomic::AtomicU8, Arc, Mutex};
 use tokio::select;
 use tracing::info;
-use zenoh::prelude::r#async::*;
 
 use crate::{
     error::HopperError,
@@ -18,7 +17,6 @@ use crate::{
 };
 
 use self::{conversation_handler::ChatGptConversation, events::*, functions::*};
-
 
 const MODEL_NAME: &str = "gpt-4o-2024-05-13";
 
@@ -67,7 +65,7 @@ pub async fn start_openai_controller(
     chat_gpt_conversation.add_function(Arc::new(HopperHighFiveFuncCallback))?;
 
     chat_gpt_conversation.add_function(Arc::new(FaceDisplayFuncCallback))?;
-    
+
     chat_gpt_conversation.add_function(Arc::new(MoveCommandFunction))?;
 
     let voice_provider_arc = Arc::new(Mutex::new(VoiceProvider::default()));
@@ -78,32 +76,26 @@ pub async fn start_openai_controller(
 
     let simple_text_command_subscriber = zenoh_session
         .declare_subscriber(HOPPER_OPENAI_COMMAND_SUBSCRIBER)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let wake_word_transcript_subscriber = zenoh_session
         .declare_subscriber(format!("{topic_prefix}/event/transcript"))
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let wake_word_detection_subscriber = zenoh_session
         .declare_subscriber(format!("{topic_prefix}/event/wake_word_detection"))
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let wake_word_detection_end_subscriber = zenoh_session
         .declare_subscriber(format!("{topic_prefix}/event/wake_word_detection_end"))
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let voice_probability_subscriber = zenoh_session
         .declare_subscriber(format!("{topic_prefix}/telemetry/voice_probability"))
-        .best_effort()
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -117,7 +109,7 @@ pub async fn start_openai_controller(
                 select! {
                     text_command_msg = simple_text_command_subscriber.recv_async() => {
                         info!("Received new zenoh text command");
-                        let text_command: String = text_command_msg?.value.try_into()?;
+                        let text_command: String = text_command_msg.map_err(HopperError::ZenohError)?.payload().try_to_string()?.into_owned();
                         
 
                         process_simple_text_command(&text_command, chat_gpt_conversation.clone(), client.clone(), zenoh_session.clone(), voice_provider_arc.clone()).await?;
@@ -130,7 +122,7 @@ pub async fn start_openai_controller(
                     }
                     wake_word_detection = wake_word_detection_subscriber.recv_async() => {
                         info!("Received wakeword detection");
-                        let wake_word_detection: String = wake_word_detection?.value.try_into()?;
+                        let wake_word_detection: String = wake_word_detection.map_err(HopperError::ZenohError)?.payload().try_to_string()?.into_owned();
                         let wake_word_detection = serde_json::from_str::<WakeWordDetection>(&wake_word_detection)?;
                         if wake_word_detection.wake_word.to_lowercase().contains("hopper") {
                             IocContainer::global_instance()
@@ -146,7 +138,7 @@ pub async fn start_openai_controller(
                     }
                     wake_word_detection_end = wake_word_detection_end_subscriber.recv_async() => {
                         info!("Received wakeword detection end");
-                        let wake_word_detection_end: String = wake_word_detection_end?.value.try_into()?;
+                        let wake_word_detection_end: String = wake_word_detection_end.map_err(HopperError::ZenohError)?.payload().try_to_string()?.into_owned();
                         let wake_word_detection_end = serde_json::from_str::<WakeWordDetectionEnd>(&wake_word_detection_end)?;
                         if wake_word_detection_end.wake_word.to_lowercase().contains("hopper") {
                             IocContainer::global_instance()
@@ -155,12 +147,12 @@ pub async fn start_openai_controller(
                         }
                     }
                     voice_probability_msg = voice_probability_subscriber.recv_async() => {
-                        let voice_probability_msg: String = voice_probability_msg?.value.try_into()?;
+                        let voice_probability_msg: String = voice_probability_msg.map_err(HopperError::ZenohError)?.payload().try_to_string()?.into_owned();
                         let voice_probability = serde_json::from_str::<VoiceProbability>(&voice_probability_msg)?;
                         voice_probability_val.store((voice_probability.probability * 255.0) as u8, std::sync::atomic::Ordering::Relaxed);
                     }
                     wake_word_transcript = wake_word_transcript_subscriber.recv_async() => {
-                        let wake_word_transcript: String = wake_word_transcript?.value.try_into()?;
+                        let wake_word_transcript: String = wake_word_transcript.map_err(HopperError::ZenohError)?.payload().try_to_string()?.into_owned();
                         let wake_word_transcript: AudioTranscript = serde_json::from_str(&wake_word_transcript)?;
                         if wake_word_transcript.wake_word.to_lowercase().contains("hopper") {
                             info!("Received new text command");
@@ -209,7 +201,8 @@ async fn process_simple_text_command(
                 if !stream_audio {
                     tokio::spawn(async move {
                         let voice_provider = *voice_provider_arc.lock().unwrap();
-                        if let Err(err) = speak_with_face_animation(&response, voice_provider).await {
+                        if let Err(err) = speak_with_face_animation(&response, voice_provider).await
+                        {
                             tracing::error!("Failed to speak with face animation: {}", err);
                         }
                     });
@@ -227,7 +220,6 @@ async fn process_simple_text_command(
 
     zenoh_session
         .put(OPENAI_DIAGNOSTICS_HISTORY, history)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 

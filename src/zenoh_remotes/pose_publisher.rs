@@ -4,14 +4,13 @@ use crate::error::HopperResult;
 use crate::ik_controller::leg_positions::*;
 use prost::Message;
 use tracing::*;
-use zenoh::prelude::r#async::*;
 
 pub struct ZenohPosePublisher {
     latest: Arc<Mutex<Option<LegPositions>>>,
 }
 
 impl ZenohPosePublisher {
-    pub fn new(pose_publisher: zenoh::publication::Publisher<'static>) -> Self {
+    pub fn new(pose_publisher: zenoh::pubsub::Publisher<'static>) -> Self {
         let latest = Arc::new(Mutex::new(None));
 
         tokio::spawn({
@@ -40,12 +39,11 @@ impl ZenohPosePublisher {
     }
 
     async fn publish_pose(
-        pose_publisher: &zenoh::publication::Publisher<'static>,
+        pose_publisher: &zenoh::pubsub::Publisher<'static>,
         positions: LegPositions,
     ) -> HopperResult<()> {
         pose_publisher
             .put(positions.to_foxglove_frame_transport().encode_to_vec())
-            .res()
             .await?;
         Ok(())
     }

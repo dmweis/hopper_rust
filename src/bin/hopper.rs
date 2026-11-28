@@ -1,5 +1,7 @@
 use anyhow::{Context, Result};
 use clap::Parser;
+#[cfg(target_os = "linux")]
+use hopper_rust::camera::start_camera;
 use hopper_rust::{
     body_controller::{self, BodyController},
     configuration::get_configuration,
@@ -26,10 +28,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-#[cfg(target_os = "linux")]
-use hopper_rust::camera::start_camera;
 use tracing::*;
-use zenoh::prelude::r#async::*;
 
 /// Hopper body controller
 #[derive(Parser)]
@@ -58,10 +57,10 @@ async fn main() -> Result<()> {
 
     let zenoh_config = app_config.zenoh.get_zenoh_config()?;
     let zenoh_session = zenoh::open(zenoh_config)
-        .res()
         .await
-        .map_err(HopperError::ZenohError)?
-        .into_arc();
+        .map_err(HopperError::ZenohError)?;
+    // Session is cheaply cloneable in zenoh 1.x, but the rest of the code shares it as an Arc.
+    let zenoh_session = std::sync::Arc::new(zenoh_session);
 
     let face_controller = hopper_rust::face::FaceController::open(&app_config.base.face_port)?;
     face_controller.larson_scanner(hopper_rust::face::driver::PURPLE)?;
@@ -118,7 +117,6 @@ async fn main() -> Result<()> {
 
     let motor_rate_publisher = zenoh_session
         .declare_publisher(HOPPER_MOTOR_RATE)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -130,7 +128,6 @@ async fn main() -> Result<()> {
 
     let pose_publisher = zenoh_session
         .declare_publisher(HOPPER_POSE_FRAMES)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -147,7 +144,6 @@ async fn main() -> Result<()> {
 
     let motion_controller_rate_publisher = zenoh_session
         .declare_publisher(HOPPER_CONTROL_LOOP_RATE)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
