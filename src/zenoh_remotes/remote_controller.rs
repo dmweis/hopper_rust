@@ -524,20 +524,29 @@ impl GamepadController {
     }
 }
 
-/// Steam Controller grip paddles, by gilrs event code (0x10000 + linux key code).
+/// Steam Controller buttons gilrs gets wrong, by gilrs event code (0x10000 + linux key code).
 ///
-/// gilrs maps these to regular buttons (the left paddle showed up as DPadLeft),
-/// so they're matched by code and counted only as paddles.
-fn steam_paddle(code: u32) -> Option<Button> {
+/// gilrs' Steam Controller mapping doesn't match the reworked hid-steam driver
+/// (seen on 6.18): the left paddle showed up as DPadLeft and the D-pad came out
+/// rotated (left/right acted as up/down). The kernel codes themselves are right,
+/// so these buttons are matched by code instead of trusting the gilrs mapping.
+fn steam_controller_button(code: u32) -> Option<Button> {
     match code {
         // BTN_GEAR_DOWN, kernels before the hid-steam rework (e.g. 6.1)
         65872 => Some(Button::LeftPaddle),
         // BTN_GEAR_UP
         65873 => Some(Button::RightPaddle),
-        // BTN_GRIPL, newer kernels (seen on 6.18)
+        // BTN_GRIPL, newer kernels
         66084 => Some(Button::LeftPaddle),
         // BTN_GRIPR
         66085 => Some(Button::RightPaddle),
+        // BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT
+        66080 => Some(Button::DPadUp),
+        66081 => Some(Button::DPadDown),
+        66082 => Some(Button::DPadLeft),
+        66083 => Some(Button::DPadRight),
+        // BTN_THUMB: left trackpad click, sent along with every D-pad press
+        65825 => Some(Button::Unknown),
         _ => None,
     }
 }
@@ -803,14 +812,14 @@ fn controller_reader(sender: &mut Sender<InputMessage>) -> HopperResult<()> {
             gamepad_data.last_event_time = std::time::SystemTime::now().into();
             match gilrs_event.event {
                 gilrs::EventType::ButtonPressed(button, code) => {
-                    let button = steam_paddle(code.into_u32()).unwrap_or(button.into());
+                    let button = steam_controller_button(code.into_u32()).unwrap_or(button.into());
                     *gamepad_data
                         .button_down_event_counter
                         .entry(button)
                         .or_default() += 1;
                 }
                 gilrs::EventType::ButtonReleased(button, code) => {
-                    let button = steam_paddle(code.into_u32()).unwrap_or(button.into());
+                    let button = steam_controller_button(code.into_u32()).unwrap_or(button.into());
                     *gamepad_data
                         .button_up_event_counter
                         .entry(button)
@@ -921,13 +930,22 @@ mod tests {
 
     #[test]
     fn maps_steam_paddle_codes_from_old_and_new_kernels() {
-        assert_eq!(steam_paddle(65872), Some(Button::LeftPaddle));
-        assert_eq!(steam_paddle(65873), Some(Button::RightPaddle));
-        assert_eq!(steam_paddle(66084), Some(Button::LeftPaddle));
-        assert_eq!(steam_paddle(66085), Some(Button::RightPaddle));
-        // DPadLeft and A stay regular buttons
-        assert_eq!(steam_paddle(66082), None);
-        assert_eq!(steam_paddle(65840), None);
+        assert_eq!(steam_controller_button(65872), Some(Button::LeftPaddle));
+        assert_eq!(steam_controller_button(65873), Some(Button::RightPaddle));
+        assert_eq!(steam_controller_button(66084), Some(Button::LeftPaddle));
+        assert_eq!(steam_controller_button(66085), Some(Button::RightPaddle));
+    }
+
+    #[test]
+    fn maps_steam_dpad_by_kernel_code() {
+        assert_eq!(steam_controller_button(66080), Some(Button::DPadUp));
+        assert_eq!(steam_controller_button(66081), Some(Button::DPadDown));
+        assert_eq!(steam_controller_button(66082), Some(Button::DPadLeft));
+        assert_eq!(steam_controller_button(66083), Some(Button::DPadRight));
+        // trackpad click that accompanies D-pad presses is ignored
+        assert_eq!(steam_controller_button(65825), Some(Button::Unknown));
+        // A keeps the gilrs mapping
+        assert_eq!(steam_controller_button(65840), None);
     }
 
     #[test]
