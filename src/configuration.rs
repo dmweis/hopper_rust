@@ -47,6 +47,36 @@ pub struct HopperConfig {
     pub camera: CameraConfig,
     pub openai: HopperOpenAiConfig,
     pub imu: Option<ImuConfig>,
+    /// Missing from older settings files, so it falls back to the defaults
+    #[serde(default)]
+    pub web: WebConfig,
+}
+
+fn default_web_enabled() -> bool {
+    true
+}
+
+fn default_web_listen() -> String {
+    "0.0.0.0:8080".to_string()
+}
+
+/// Browser remote control served by the hopper binary
+#[derive(Deserialize, Debug, Clone)]
+pub struct WebConfig {
+    #[serde(default = "default_web_enabled")]
+    pub enabled: bool,
+    /// Address and port to serve the web interface on
+    #[serde(default = "default_web_listen")]
+    pub listen: String,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_web_enabled(),
+            listen: default_web_listen(),
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]

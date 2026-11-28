@@ -21,6 +21,7 @@ pub mod openai;
 pub mod speech;
 pub mod udp_remote;
 pub mod utilities;
+pub mod web;
 pub mod zenoh_remotes;
 
 use once_cell::sync::Lazy;

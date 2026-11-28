@@ -44,7 +44,7 @@ use gait::{GaitConfig, GaitType};
 use gait_selector::GaitSelector;
 use walking::*;
 
-pub use choreographer::DanceMove;
+pub use choreographer::{DanceMove, LiftedLeg};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
