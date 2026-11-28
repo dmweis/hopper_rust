@@ -1123,6 +1123,10 @@ impl WalkingConfig {
             balance_shift_penalty: Some(self.gait_config.balance_shift_penalty),
             direction_deceleration_m: Some(self.gait_config.direction_deceleration_m),
             rotation_deceleration_deg: Some(self.gait_config.rotation_deceleration_deg),
+            phoenix_balance_center_height_m: Some(self.gait_config.phoenix_balance_center_height_m),
+            phoenix_home_position_limit_m: Some(self.gait_config.phoenix_home_position_limit_m),
+            phoenix_home_rotation_limit_deg: Some(self.gait_config.phoenix_home_rotation_limit_deg),
+            phoenix_balance_delay: Some(self.gait_config.phoenix_balance_delay),
         }
     }
 
@@ -1181,6 +1185,18 @@ impl WalkingConfig {
         if let Some(rotation_deceleration_deg) = msg.rotation_deceleration_deg {
             self.gait_config.rotation_deceleration_deg = rotation_deceleration_deg;
         }
+        if let Some(phoenix_balance_center_height_m) = msg.phoenix_balance_center_height_m {
+            self.gait_config.phoenix_balance_center_height_m = phoenix_balance_center_height_m;
+        }
+        if let Some(phoenix_home_position_limit_m) = msg.phoenix_home_position_limit_m {
+            self.gait_config.phoenix_home_position_limit_m = phoenix_home_position_limit_m;
+        }
+        if let Some(phoenix_home_rotation_limit_deg) = msg.phoenix_home_rotation_limit_deg {
+            self.gait_config.phoenix_home_rotation_limit_deg = phoenix_home_rotation_limit_deg;
+        }
+        if let Some(phoenix_balance_delay) = msg.phoenix_balance_delay {
+            self.gait_config.phoenix_balance_delay = phoenix_balance_delay;
+        }
     }
 }
 
@@ -1224,6 +1240,14 @@ pub struct WalkingConfigMsg {
     pub direction_deceleration_m: Option<f32>,
     #[serde(default)]
     pub rotation_deceleration_deg: Option<f32>,
+    #[serde(default)]
+    pub phoenix_balance_center_height_m: Option<f32>,
+    #[serde(default)]
+    pub phoenix_home_position_limit_m: Option<f32>,
+    #[serde(default)]
+    pub phoenix_home_rotation_limit_deg: Option<f32>,
+    #[serde(default)]
+    pub phoenix_balance_delay: Option<bool>,
 }
 
 fn start_controller_reader() -> Receiver<InputMessage> {

@@ -121,6 +121,26 @@ pub struct GaitConfig {
     pub direction_deceleration_m: f32,
     /// How quickly turning slows down, in degrees of rotation per stance per cycle. 10 to 120.
     pub rotation_deceleration_deg: f32,
+
+    // Advanced settings of the Phoenix style gaits.
+    /// Height of the virtual center that Phoenix balance measures angles around, in meters. 0.05 to 0.3.
+    ///
+    /// Phoenix uses 150 mm, tuned for its robot. Hopper's body is about 0.10 m off the ground.
+    /// Takes effect right away.
+    pub phoenix_balance_center_height_m: f32,
+    /// Gait offsets below this count as home, which decides when walking stops. In meters, 0.001 to 0.005.
+    ///
+    /// Phoenix `cGPlimit`. With larger values the robot stops with feet slightly off neutral
+    /// and the motion controller then slides them there.
+    /// Applied when the robot starts walking.
+    pub phoenix_home_position_limit_m: f32,
+    /// Rotation part of [`GaitConfig::phoenix_home_position_limit_m`], in degrees. 1.0 to 5.0.
+    pub phoenix_home_rotation_limit_deg: f32,
+    /// Phoenix `BALANCE_DELAY`: each gait step lasts 100 ms longer while balance is on
+    ///
+    /// Off by default so speeds stay comparable with the phase based gaits.
+    /// Takes effect from the next gait step.
+    pub phoenix_balance_delay: bool,
 }
 
 /// Allowed range of a tunable setting
@@ -160,6 +180,10 @@ impl Default for GaitConfig {
             balance_shift_penalty: Self::DEFAULT_BALANCE_SHIFT_PENALTY,
             direction_deceleration_m: Self::DEFAULT_DIRECTION_DECELERATION,
             rotation_deceleration_deg: Self::DEFAULT_ROTATION_DECELERATION_DEG,
+            phoenix_balance_center_height_m: Self::DEFAULT_PHOENIX_BALANCE_CENTER_HEIGHT,
+            phoenix_home_position_limit_m: Self::DEFAULT_PHOENIX_HOME_POSITION_LIMIT,
+            phoenix_home_rotation_limit_deg: Self::DEFAULT_PHOENIX_HOME_ROTATION_LIMIT_DEG,
+            phoenix_balance_delay: false,
         }
     }
 }
@@ -179,6 +203,13 @@ impl GaitConfig {
     const DEFAULT_DIRECTION_DECELERATION: f32 = 0.1;
     const DEFAULT_ROTATION_DECELERATION_DEG: f32 = 60.0;
 
+    const DEFAULT_PHOENIX_BALANCE_CENTER_HEIGHT: f32 = 0.15;
+    const DEFAULT_PHOENIX_HOME_POSITION_LIMIT: f32 = 0.002;
+    const DEFAULT_PHOENIX_HOME_ROTATION_LIMIT_DEG: f32 = 2.0;
+
+    pub const PHOENIX_BALANCE_CENTER_HEIGHT_LIMIT: Limit = Limit::new(0.05, 0.3);
+    pub const PHOENIX_HOME_POSITION_LIMIT_LIMIT: Limit = Limit::new(0.001, 0.005);
+    pub const PHOENIX_HOME_ROTATION_LIMIT_DEG_LIMIT: Limit = Limit::new(1.0, 5.0);
     pub const MAX_BALANCE_SHIFT_LIMIT: Limit = Limit::new(0.0, 0.035);
     pub const BALANCE_SHIFT_SPEED_LIMIT: Limit = Limit::new(0.05, 0.3);
     pub const BALANCE_LOOKAHEAD_LIMIT: Limit = Limit::new(0.0, 0.5);
@@ -186,6 +217,34 @@ impl GaitConfig {
     pub const BALANCE_SHIFT_PENALTY_LIMIT: Limit = Limit::new(0.0, 0.2);
     pub const DIRECTION_DECELERATION_LIMIT: Limit = Limit::new(0.02, 0.2);
     pub const ROTATION_DECELERATION_DEG_LIMIT: Limit = Limit::new(10.0, 120.0);
+
+    pub(crate) fn phoenix_balance_center_height(&self) -> f32 {
+        Self::PHOENIX_BALANCE_CENTER_HEIGHT_LIMIT.clamp(
+            self.phoenix_balance_center_height_m,
+            Self::DEFAULT_PHOENIX_BALANCE_CENTER_HEIGHT,
+        )
+    }
+
+    pub(crate) fn phoenix_home_position_limit(&self) -> f32 {
+        Self::PHOENIX_HOME_POSITION_LIMIT_LIMIT.clamp(
+            self.phoenix_home_position_limit_m,
+            Self::DEFAULT_PHOENIX_HOME_POSITION_LIMIT,
+        )
+    }
+
+    /// Radians
+    pub(crate) fn phoenix_home_rotation_limit(&self) -> f32 {
+        Self::PHOENIX_HOME_ROTATION_LIMIT_DEG_LIMIT
+            .clamp(
+                self.phoenix_home_rotation_limit_deg,
+                Self::DEFAULT_PHOENIX_HOME_ROTATION_LIMIT_DEG,
+            )
+            .to_radians()
+    }
+
+    pub(crate) fn balance_strength(&self) -> f32 {
+        Limit::new(0.0, 1.0).clamp(self.balance_strength, 1.0)
+    }
 
     fn lift_boost(&self) -> f32 {
         Self::LIFT_BOOST_LIMIT.clamp(self.lift_boost, 1.0)
@@ -219,10 +278,6 @@ impl GaitConfig {
             self.balance_shift_penalty,
             Self::DEFAULT_BALANCE_SHIFT_PENALTY,
         )
-    }
-
-    fn balance_strength(&self) -> f32 {
-        Limit::new(0.0, 1.0).clamp(self.balance_strength, 1.0)
     }
 
     /// Meters of half stride per cycle

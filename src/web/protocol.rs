@@ -170,6 +170,9 @@ pub struct Limits {
     pub balance_shift_penalty: Range,
     pub direction_deceleration_m: Range,
     pub rotation_deceleration_deg: Range,
+    pub phoenix_balance_center_height_m: Range,
+    pub phoenix_home_position_limit_m: Range,
+    pub phoenix_home_rotation_limit_deg: Range,
 }
 
 pub const LIMITS: Limits = Limits {
@@ -195,6 +198,18 @@ pub const LIMITS: Limits = Limits {
     balance_shift_penalty: Range::from_limit(GaitConfig::BALANCE_SHIFT_PENALTY_LIMIT, 0.01),
     direction_deceleration_m: Range::from_limit(GaitConfig::DIRECTION_DECELERATION_LIMIT, 0.005),
     rotation_deceleration_deg: Range::from_limit(GaitConfig::ROTATION_DECELERATION_DEG_LIMIT, 5.0),
+    phoenix_balance_center_height_m: Range::from_limit(
+        GaitConfig::PHOENIX_BALANCE_CENTER_HEIGHT_LIMIT,
+        0.005,
+    ),
+    phoenix_home_position_limit_m: Range::from_limit(
+        GaitConfig::PHOENIX_HOME_POSITION_LIMIT_LIMIT,
+        0.0005,
+    ),
+    phoenix_home_rotation_limit_deg: Range::from_limit(
+        GaitConfig::PHOENIX_HOME_ROTATION_LIMIT_DEG_LIMIT,
+        0.5,
+    ),
 };
 
 impl WalkingConfigMsg {
@@ -234,6 +249,19 @@ impl WalkingConfigMsg {
                 self.rotation_deceleration_deg,
                 limits.rotation_deceleration_deg,
             ),
+            phoenix_balance_center_height_m: clamp(
+                self.phoenix_balance_center_height_m,
+                limits.phoenix_balance_center_height_m,
+            ),
+            phoenix_home_position_limit_m: clamp(
+                self.phoenix_home_position_limit_m,
+                limits.phoenix_home_position_limit_m,
+            ),
+            phoenix_home_rotation_limit_deg: clamp(
+                self.phoenix_home_rotation_limit_deg,
+                limits.phoenix_home_rotation_limit_deg,
+            ),
+            phoenix_balance_delay: self.phoenix_balance_delay,
         }
     }
 }

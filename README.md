@@ -177,6 +177,10 @@ Balance settings apply right away, swing settings when the robot starts walking.
 | `balance_shift_penalty` | 0.05 | 0.0 to 0.2 | phase based gaits only: preference for not shifting the body |
 | `direction_deceleration_m` | 0.1 | 0.02 to 0.2 | phase based gaits only: how quickly walking slows down, in meters of half stride per cycle |
 | `rotation_deceleration_deg` | 60 | 10 to 120 | phase based gaits only: how quickly turning slows down, in degrees per cycle |
+| `phoenix_balance_center_height_m` | 0.15 | 0.05 to 0.3 | Phoenix style gaits only: height of the virtual center balance angles are measured around. Phoenix's value, Hopper's body is about 0.10 m off the ground |
+| `phoenix_home_position_limit_m` | 0.002 | 0.001 to 0.005 | Phoenix style gaits only: legs closer than this to neutral count as home, which decides when walking stops. Applied when the robot starts walking. Feet left off neutral slide there after the stop |
+| `phoenix_home_rotation_limit_deg` | 2 | 1 to 5 | Phoenix style gaits only: rotation part of the home limit |
+| `phoenix_balance_delay` | `false` | `true`/`false` | Phoenix style gaits only: Phoenix's `BALANCE_DELAY`, each gait step lasts 100 ms longer while balance is on |
 
 Steam Controller buttons:
 

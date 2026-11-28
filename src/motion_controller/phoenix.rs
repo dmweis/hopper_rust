@@ -19,7 +19,8 @@
 //! * Step time. One gait step lasts `step_time / (StepsInGait - TLDivFactor)`,
 //!   so a swing takes `step_time` like in the phase based gaits.
 //!   Phoenix uses `NomGaitSpeed` per step instead.
-//!   `BALANCE_DELAY` (100 ms extra per step in balance mode) isn't applied so speeds stay comparable.
+//!   `BALANCE_DELAY` (100 ms extra per step in balance mode) is off by default so speeds stay
+//!   comparable, see [`GaitConfig::phoenix_balance_delay`].
 //! * Travel request. Phoenix starts walking when travel exceeds a dead zone of 4.
 //!   Here any non zero [`MoveCommand`] starts walking. Gamepad dead zones live in the remote.
 //! * Balance rotations. Phoenix sums angles from an integer `atan2` and corrects with constant
@@ -33,12 +34,8 @@ use crate::ik_controller::leg_positions::LegPositions;
 use nalgebra::{Point3, Rotation3, Vector3};
 use std::f32::consts::PI;
 
-/// Phoenix `cGPlimit`: gait offsets below 2 mm count as home
-const GAIT_POSITION_LIMIT: f32 = 0.002;
-/// Phoenix `cGPlimit` for rotation, which Phoenix keeps in degrees
-const GAIT_ROTATION_LIMIT: f32 = 2.0 * PI / 180.0;
-/// Phoenix lowers the center of rotation used for balance 150 mm below the body
-const BALANCE_CENTER_HEIGHT: f32 = 0.15;
+/// Phoenix `BALANCE_DELAY`, extra time per gait step in balance mode
+const BALANCE_DELAY_SECONDS: f32 = 0.1;
 /// Shortest gait step
 const MIN_STEP_SECONDS: f32 = 0.02;
 const MAX_TICK_SECONDS: f32 = 0.05;
@@ -120,6 +117,29 @@ struct GaitOffset {
     rotation: f32,
 }
 
+/// Phoenix `cGPlimit`: gait offsets below these count as home
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HomeLimits {
+    position: f32,
+    /// Radians. Phoenix keeps rotation in degrees and uses the same limit.
+    rotation: f32,
+}
+
+impl HomeLimits {
+    fn from_config(config: &GaitConfig) -> Self {
+        Self {
+            position: config.phoenix_home_position_limit(),
+            rotation: config.phoenix_home_rotation_limit(),
+        }
+    }
+
+    fn is_away(&self, offset: &GaitOffset) -> bool {
+        offset.forward.abs() > self.position
+            || offset.left.abs() > self.position
+            || offset.rotation.abs() > self.rotation
+    }
+}
+
 /// Phoenix `TravelLength`, full stride per stance
 #[derive(Debug, Clone, Copy, Default)]
 struct Travel {
@@ -164,6 +184,12 @@ pub struct PhoenixGaitEngine {
     keyframe_from: LegPositions,
     keyframe_to: LegPositions,
     step_elapsed: f32,
+    /// Extra time of the current gait step, Phoenix `BALANCE_DELAY`
+    ///
+    /// Set with each keyframe so a change never moves a foot mid step
+    step_delay: f32,
+    /// Latched when walking starts
+    home_limits: HomeLimits,
     output: LegPositions,
 }
 
@@ -182,6 +208,8 @@ impl PhoenixGaitEngine {
             keyframe_from: origin,
             keyframe_to: origin,
             step_elapsed: 0.0,
+            step_delay: 0.0,
+            home_limits: HomeLimits::from_config(&GaitConfig::default()),
             output: origin,
         }
     }
@@ -202,7 +230,9 @@ impl PhoenixGaitEngine {
         self.active
     }
 
-    /// Uses `balance`. Swing settings only apply to the phase based gaits.
+    /// Uses the balance and `phoenix_` settings. Swing settings only apply to the phase based gaits.
+    ///
+    /// Balance settings take effect with the next keyframe, home limits when walking starts.
     pub fn set_config(&mut self, config: GaitConfig) {
         self.config = config;
     }
@@ -236,6 +266,8 @@ impl PhoenixGaitEngine {
         self.previous_offsets = [GaitOffset::default(); 6];
         self.walking = false;
         self.extra_cycle = 0;
+        self.step_delay = 0.0;
+        self.home_limits = HomeLimits::from_config(&self.config);
         self.keyframe_from = *pose;
         self.keyframe_to = *pose;
         // compute the first keyframe on the first tick
@@ -252,7 +284,7 @@ impl PhoenixGaitEngine {
             return self.output;
         }
         let swing_time = command.step_time().as_secs_f32();
-        let step_time = (swing_time / table.swing_steps() as f32).max(MIN_STEP_SECONDS);
+        let base_step_time = (swing_time / table.swing_steps() as f32).max(MIN_STEP_SECONDS);
 
         if self.step_elapsed.is_infinite() {
             // first tick after start
@@ -260,8 +292,8 @@ impl PhoenixGaitEngine {
             self.keyframe_to = self.next_keyframe(&table, neutral, command);
         } else {
             self.step_elapsed += dt.clamp(0.0, MAX_TICK_SECONDS);
-            while self.step_elapsed >= step_time && self.active {
-                self.step_elapsed -= step_time;
+            while self.step_elapsed >= base_step_time + self.step_delay && self.active {
+                self.step_elapsed -= base_step_time + self.step_delay;
                 self.keyframe_from = self.keyframe_to;
                 let feet_down = self.offsets.iter().all(|offset| offset.down >= 0.0);
                 if !self.walking && !command.should_move() && feet_down {
@@ -277,7 +309,7 @@ impl PhoenixGaitEngine {
             }
         }
 
-        let progress = (self.step_elapsed / step_time).clamp(0.0, 1.0);
+        let progress = (self.step_elapsed / (base_step_time + self.step_delay)).clamp(0.0, 1.0);
         let from = self.keyframe_from.as_legs();
         let to = self.keyframe_to.as_legs();
         let interpolated: Vec<Point3<f32>> = from
@@ -325,6 +357,7 @@ impl PhoenixGaitEngine {
                 travel_request,
                 &travel,
                 lift_height,
+                &self.home_limits,
             );
         }
         self.gait_step += 1;
@@ -333,13 +366,17 @@ impl PhoenixGaitEngine {
         }
 
         let keyframe = self.compose(neutral);
+        self.step_delay = if self.config.balance && self.config.phoenix_balance_delay {
+            BALANCE_DELAY_SECONDS
+        } else {
+            0.0
+        };
 
         // fWalking and bExtraCycle
-        let away_from_home = self.offsets.iter().any(|offset| {
-            offset.forward.abs() > GAIT_POSITION_LIMIT
-                || offset.left.abs() > GAIT_POSITION_LIMIT
-                || offset.rotation.abs() > GAIT_ROTATION_LIMIT
-        });
+        let away_from_home = self
+            .offsets
+            .iter()
+            .any(|offset| self.home_limits.is_away(offset));
         if away_from_home {
             self.extra_cycle = table.nr_lifted_positions + 1;
             self.walking = true;
@@ -366,11 +403,11 @@ impl PhoenixGaitEngine {
             })
             .collect();
         let balance = if self.config.balance {
-            balance_body(&feet, &neutral)
+            balance_body(&feet, &neutral, self.config.phoenix_balance_center_height())
         } else {
             Balance::default()
         };
-        let strength = self.config.balance_strength.clamp(0.0, 1.0);
+        let strength = self.config.balance_strength();
         let positions: Vec<Point3<f32>> = feet
             .iter()
             .zip(self.offsets.iter())
@@ -413,15 +450,14 @@ fn gait(
     travel_request: bool,
     travel: &Travel,
     lift_height: f32,
+    home_limits: &HomeLimits,
 ) -> GaitOffset {
     let steps = table.steps_in_gait;
     let leg_step = gait_step - leg_number;
     let lifted = table.nr_lifted_positions;
     let lift_div = table.lift_div_factor as f32;
     let half_lift = -3.0 * lift_height / (3.0 + table.half_lift_height as f32);
-    let away_from_home = current.forward.abs() > GAIT_POSITION_LIMIT
-        || current.left.abs() > GAIT_POSITION_LIMIT
-        || current.rotation.abs() > GAIT_ROTATION_LIMIT;
+    let away_from_home = home_limits.is_away(&current);
 
     if (travel_request && lifted % 2 == 1 && leg_step == 0)
         || (!travel_request && leg_step == 0 && away_from_home)
@@ -495,8 +531,8 @@ fn gait(
 ///
 /// The body follows the average of all six feet, lifted ones included:
 /// it shifts by their average offset and rotates to cancel their average angle
-/// around a center 150 mm above the ground.
-fn balance_body(feet: &[Point3<f32>], neutral: &[&Point3<f32>; 6]) -> Balance {
+/// around a center `center_height` above the ground. Phoenix uses 150 mm.
+fn balance_body(feet: &[Point3<f32>], neutral: &[&Point3<f32>; 6], center_height: f32) -> Balance {
     let count = feet.len() as f32;
     let mut translation = Vector3::zeros();
     let mut roll = 0.0;
@@ -506,9 +542,9 @@ fn balance_body(feet: &[Point3<f32>], neutral: &[&Point3<f32>; 6]) -> Balance {
         let lift = foot.z - neutral.z;
         // Phoenix TotalTrans. Its Y (down) total moves feet down by the average lift.
         translation += Vector3::new(foot.x - neutral.x, foot.y - neutral.y, lift);
-        // angles around a center BALANCE_CENTER_HEIGHT above the foot's ground level
-        let height = lift - BALANCE_CENTER_HEIGHT;
-        let neutral_height = -BALANCE_CENTER_HEIGHT;
+        // angles around a center `center_height` above the foot's ground level
+        let height = lift - center_height;
+        let neutral_height = -center_height;
         yaw += wrap_angle(foot.y.atan2(foot.x) - neutral.y.atan2(neutral.x));
         roll += wrap_angle(height.atan2(foot.y) - neutral_height.atan2(neutral.y));
         pitch += wrap_angle(foot.x.atan2(height) - neutral.x.atan2(neutral_height));
@@ -760,7 +796,7 @@ mod tests {
     fn balance_is_zero_at_neutral() {
         let neutral = relaxed_stance();
         let feet: Vec<Point3<f32>> = neutral.as_legs().iter().map(|foot| **foot).collect();
-        let balance = balance_body(&feet, &neutral.as_legs());
+        let balance = balance_body(&feet, &neutral.as_legs(), 0.15);
         assert_relative_eq!(balance.translation, Vector3::zeros(), epsilon = 1e-6);
         assert_relative_eq!(balance.roll, 0.0, epsilon = 1e-6);
         assert_relative_eq!(balance.pitch, 0.0, epsilon = 1e-6);
@@ -772,6 +808,218 @@ mod tests {
         assert_relative_eq!(wrap_angle(3.0 * PI / 2.0), -PI / 2.0, epsilon = 1e-5);
         assert_relative_eq!(wrap_angle(-3.0 * PI / 2.0), PI / 2.0, epsilon = 1e-5);
         assert_relative_eq!(wrap_angle(0.1), 0.1, epsilon = 1e-6);
+    }
+
+    #[test]
+    fn phoenix_defaults_match_old_constants() {
+        let config = GaitConfig::default();
+        assert_relative_eq!(config.phoenix_balance_center_height(), 0.15);
+        assert_relative_eq!(config.phoenix_home_position_limit(), 0.002);
+        assert_relative_eq!(config.phoenix_home_rotation_limit(), 2.0 * PI / 180.0);
+        assert!(!config.phoenix_balance_delay);
+    }
+
+    #[test]
+    fn phoenix_settings_are_clamped() {
+        let high = GaitConfig {
+            phoenix_balance_center_height_m: 1.0,
+            phoenix_home_position_limit_m: 1.0,
+            phoenix_home_rotation_limit_deg: 90.0,
+            ..Default::default()
+        };
+        assert_relative_eq!(high.phoenix_balance_center_height(), 0.3);
+        assert_relative_eq!(high.phoenix_home_position_limit(), 0.005);
+        assert_relative_eq!(high.phoenix_home_rotation_limit(), 5.0_f32.to_radians());
+        let low = GaitConfig {
+            phoenix_balance_center_height_m: -1.0,
+            phoenix_home_position_limit_m: 0.0,
+            phoenix_home_rotation_limit_deg: 0.0,
+            ..Default::default()
+        };
+        assert_relative_eq!(low.phoenix_balance_center_height(), 0.05);
+        assert_relative_eq!(low.phoenix_home_position_limit(), 0.001);
+        assert_relative_eq!(low.phoenix_home_rotation_limit(), 1.0_f32.to_radians());
+        let not_finite = GaitConfig {
+            phoenix_balance_center_height_m: f32::NAN,
+            phoenix_home_position_limit_m: f32::INFINITY,
+            phoenix_home_rotation_limit_deg: f32::NAN,
+            ..Default::default()
+        };
+        assert_relative_eq!(not_finite.phoenix_balance_center_height(), 0.15);
+        assert_relative_eq!(not_finite.phoenix_home_position_limit(), 0.002);
+        assert_relative_eq!(not_finite.phoenix_home_rotation_limit(), 2.0 * PI / 180.0);
+    }
+
+    #[test]
+    fn lower_balance_center_tilts_more() {
+        let neutral = relaxed_stance();
+        // left front foot lifted
+        let mut feet: Vec<Point3<f32>> = neutral.as_legs().iter().map(|foot| **foot).collect();
+        feet[0].z += 0.03;
+        let high = balance_body(&feet, &neutral.as_legs(), 0.3);
+        let default = balance_body(&feet, &neutral.as_legs(), 0.15);
+        let low = balance_body(&feet, &neutral.as_legs(), 0.1);
+        assert!(low.roll.abs() > default.roll.abs() && default.roll.abs() > high.roll.abs());
+        assert!(low.pitch.abs() > default.pitch.abs() && default.pitch.abs() > high.pitch.abs());
+        assert_relative_eq!(low.translation, default.translation);
+    }
+
+    #[test]
+    fn balance_center_applies_right_away_without_jumps() {
+        let neutral = relaxed_stance();
+        let command = walk_command(0.025, 0.0, 0.0);
+        for gait in phoenix_gaits() {
+            let mut reference = engine(gait, true);
+            let mut engine = engine(gait, true);
+            engine.start(neutral);
+            reference.start(neutral);
+            let mut previous = engine.positions();
+            let mut max_difference: f32 = 0.0;
+            for tick in 0..cycle_ticks(gait) * 3 {
+                if tick == cycle_ticks(gait) {
+                    engine.set_config(GaitConfig {
+                        balance: true,
+                        phoenix_balance_center_height_m: 0.08,
+                        ..Default::default()
+                    });
+                }
+                let pose = engine.tick(DT, neutral, &command);
+                let reference_pose = reference.tick(DT, neutral, &command);
+                for (now, before) in pose.as_legs().iter().zip(previous.as_legs()) {
+                    assert!(distance(*now, before) < 0.01, "{gait:?} jumped");
+                }
+                for (a, b) in pose.as_legs().iter().zip(reference_pose.as_legs()) {
+                    max_difference = max_difference.max(distance(*a, b));
+                }
+                previous = pose;
+            }
+            assert!(
+                max_difference > 0.0005,
+                "{gait:?} center height did nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn home_limits_latch_when_walking_starts() {
+        let neutral = relaxed_stance();
+        let mut engine = engine(GaitType::PhoenixRipple12, false);
+        engine.start(neutral);
+        let wide = GaitConfig {
+            phoenix_home_position_limit_m: 0.005,
+            phoenix_home_rotation_limit_deg: 5.0,
+            ..Default::default()
+        };
+        for _ in 0..cycle_ticks(GaitType::PhoenixRipple12) {
+            engine.tick(DT, neutral, &walk_command(0.02, 0.0, 0.0));
+        }
+        engine.set_config(wide);
+        engine.tick(DT, neutral, &walk_command(0.02, 0.0, 0.0));
+        assert_eq!(
+            engine.home_limits,
+            HomeLimits::from_config(&GaitConfig::default())
+        );
+        while engine.is_active() {
+            engine.tick(DT, neutral, &MoveCommand::default());
+        }
+        engine.start(neutral);
+        assert_eq!(engine.home_limits, HomeLimits::from_config(&wide));
+    }
+
+    #[test]
+    fn stops_within_wider_home_limits() {
+        let neutral = relaxed_stance();
+        for gait in phoenix_gaits() {
+            let mut engine = PhoenixGaitEngine::new(gait);
+            let config = GaitConfig {
+                phoenix_home_position_limit_m: 0.005,
+                phoenix_home_rotation_limit_deg: 5.0,
+                ..Default::default()
+            };
+            engine.set_config(config);
+            engine.start(neutral);
+            for _ in 0..cycle_ticks(gait) * 3 {
+                engine.tick(DT, neutral, &walk_command(0.02, 0.01, 10.0));
+            }
+            let mut ticks = 0;
+            while engine.is_active() {
+                engine.tick(DT, neutral, &MoveCommand::default());
+                ticks += 1;
+                assert!(ticks < cycle_ticks(gait) * 6, "{gait:?} never stopped");
+            }
+            let limits = HomeLimits::from_config(&config);
+            for offset in engine.offsets {
+                assert!(!limits.is_away(&offset), "{gait:?} stopped at {offset:?}");
+                assert_relative_eq!(offset.down, 0.0);
+            }
+        }
+    }
+
+    /// Seconds per gait step measured from when the keyframes change
+    fn measured_step_seconds(engine: &mut PhoenixGaitEngine, command: &MoveCommand) -> f32 {
+        let neutral = relaxed_stance();
+        let steps = phoenix_table(engine.gait()).unwrap().steps_in_gait;
+        let mut seen = vec![];
+        let mut last_step = engine.gait_step;
+        let mut time = 0.0;
+        while seen.len() < (steps * 2) as usize {
+            engine.tick(DT, neutral, command);
+            time += DT;
+            if engine.gait_step != last_step {
+                last_step = engine.gait_step;
+                seen.push(time);
+            }
+        }
+        (seen[seen.len() - 1] - seen[0]) / (seen.len() - 1) as f32
+    }
+
+    #[test]
+    fn balance_delay_slows_steps_only_with_balance() {
+        let neutral = relaxed_stance();
+        let command = walk_command(0.02, 0.0, 0.0);
+        let gait = GaitType::PhoenixRipple12;
+        let base = step_seconds(gait);
+        for (balance, delay, expected) in [
+            (false, false, base),
+            (true, false, base),
+            (false, true, base),
+            (true, true, base + BALANCE_DELAY_SECONDS),
+        ] {
+            let mut engine = PhoenixGaitEngine::new(gait);
+            engine.set_config(GaitConfig {
+                balance,
+                phoenix_balance_delay: delay,
+                ..Default::default()
+            });
+            engine.start(neutral);
+            let measured = measured_step_seconds(&mut engine, &command);
+            assert_relative_eq!(measured, expected, epsilon = DT);
+        }
+    }
+
+    #[test]
+    fn balance_delay_toggle_never_jumps() {
+        let neutral = relaxed_stance();
+        let command = walk_command(0.025, 0.0, 0.0);
+        for gait in phoenix_gaits() {
+            let mut engine = engine(gait, true);
+            engine.start(neutral);
+            let mut previous = engine.positions();
+            for tick in 0..cycle_ticks(gait) * 4 {
+                // toggle at odd times, mid step
+                if tick % 7 == 3 {
+                    let mut config = engine.config;
+                    config.phoenix_balance_delay = !config.phoenix_balance_delay;
+                    engine.set_config(config);
+                }
+                let pose = engine.tick(DT, neutral, &command);
+                for (now, before) in pose.as_legs().iter().zip(previous.as_legs()) {
+                    // a step never moves a foot more than the lift height
+                    assert!(distance(*now, before) < 0.012, "{gait:?} jumped");
+                }
+                previous = pose;
+            }
+        }
     }
 
     /// Largest change in distance between two feet over a stretch where both stay planted
