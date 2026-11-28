@@ -1,25 +1,24 @@
-name: Arm cross compile
+name: Arm build
 
 on: [push, pull_request]
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   test:
-    name: Cross compile for aarch64
-    runs-on: ubuntu-20.04
+    name: Build for AArch64 Linux
+    runs-on: ubuntu-24.04-arm
     steps:
-      - name: Install gcc for arm
-        run: sudo apt install gcc-aarch64-linux-gnu
-      - uses: actions/checkout@v2
-      - uses: actions-rs/toolchain@v1
+      - uses: actions/checkout@v6
         with:
-          profile: minimal
-          toolchain: stable
-          target: aarch64-unknown-linux-musl
-          override: true
-      - uses: actions-rs/cargo@v1
-        with:
-          command: build
-          args: --release --no-default-features
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev libssl-dev libv4l-dev protobuf-compiler
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --locked --release --no-default-features --bin hopper --target aarch64-unknown-linux-gnu

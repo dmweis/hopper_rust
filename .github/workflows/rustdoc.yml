@@ -5,33 +5,37 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
-  release:
-    name: GitHub Pages
-    runs-on: ubuntu-20.04
+  build:
+    name: Build Rust documentation
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v1
-      - name: Install libudev and alsa
-        run: sudo apt-get update && sudo apt-get install librust-libudev-sys-dev libasound2-dev -y
-
-      - name: Install Rust toolchain
-        uses: actions-rs/toolchain@v1
+      - uses: actions/checkout@v6
         with:
-          toolchain: stable
-          profile: minimal
-          override: true
-          components: rustfmt, rust-src
-
-      - name: Build Documentation
-        uses: actions-rs/cargo@v1
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libclang-dev libssl-dev libudev-dev libv4l-dev protobuf-compiler
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable doc --locked --no-deps
+      - uses: actions/upload-pages-artifact@v4
         with:
-          command: doc
-          args: --all --no-deps
+          path: target/doc
 
-      - name: Deploy Documentation
-        uses: peaceiris/actions-gh-pages@v3
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./target/doc
-          force_orphan: true
+  release:
+    name: Deploy Rust documentation
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
