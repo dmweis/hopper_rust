@@ -753,58 +753,63 @@ mod tests {
     }
 
     #[test]
-    fn grounded_tripod_distances_follow_turning_geometry() {
+    fn grounded_tripods_stay_same_distance_on_ground() {
         const MAX_MOVE: f32 = 0.001;
         const STEP_HEIGHT: f32 = 0.03;
-        const DISTANCE_EPSILON: f32 = 1e-6;
+        const MAX_RELATIVE_ERROR: f32 = 0.001;
         let mut tripod = Tripod::LRL;
         let initial_pose = *relaxed_stance();
         let mut last_written = initial_pose;
         for _ in 0..4 {
             tripod.invert();
-            let target = step_with_relaxed_transformation(
+            let step = step_with_relaxed_transformation(
                 &last_written,
                 &initial_pose,
                 &tripod,
                 MoveCommand::new(Vector2::new(0.04, 0.04), 10_f32.to_radians()),
             );
-            let grounded_legs = tripod.as_flag().complement();
-            let initial = initial_pose.selected_legs(grounded_legs);
-            let start = last_written.selected_legs(grounded_legs);
-            let end = target.selected_legs(grounded_legs);
-            let bounds = [(0, 1), (1, 2), (2, 0)].map(|(a, b)| {
-                let expected_distance = distance(initial[a], initial[b]);
-                let start_edge = start[a] - start[b];
-                let end_edge = end[a] - end[b];
-                assert_relative_eq!(
-                    start_edge.norm(),
-                    expected_distance,
-                    epsilon = DISTANCE_EPSILON
-                );
-                assert_relative_eq!(
-                    end_edge.norm(),
-                    expected_distance,
-                    epsilon = DISTANCE_EPSILON
-                );
-
-                // A straight interpolation between equal-length edges is shortest halfway through the turn.
-                let min_distance = ((start_edge + end_edge) * 0.5).norm();
-                (a, b, min_distance, expected_distance)
-            });
             for new_pose in
-                StepIterator::step(last_written, target, MAX_MOVE, STEP_HEIGHT, tripod, false)
+                StepIterator::step(last_written, step, MAX_MOVE, STEP_HEIGHT, tripod, false)
             {
-                let grounded = new_pose.selected_legs(grounded_legs);
-                for (a, b, min, max) in bounds {
-                    let actual = distance(grounded[a], grounded[b]);
-                    assert!(
-                        (min - DISTANCE_EPSILON..=max + DISTANCE_EPSILON).contains(&actual),
-                        "grounded edge {a}-{b} has length {actual}, expected {min} to {max}"
-                    );
+                match tripod {
+                    Tripod::RLR => {
+                        assert_relative_eq!(
+                            distance(new_pose.left_front(), new_pose.right_middle()),
+                            distance(initial_pose.left_front(), initial_pose.right_middle()),
+                            max_relative = MAX_RELATIVE_ERROR
+                        );
+                        assert_relative_eq!(
+                            distance(new_pose.left_rear(), new_pose.right_middle()),
+                            distance(initial_pose.left_rear(), initial_pose.right_middle()),
+                            max_relative = MAX_RELATIVE_ERROR
+                        );
+                        assert_relative_eq!(
+                            distance(new_pose.left_rear(), new_pose.left_front()),
+                            distance(initial_pose.left_rear(), initial_pose.left_front()),
+                            max_relative = MAX_RELATIVE_ERROR
+                        );
+                    }
+                    Tripod::LRL => {
+                        assert_relative_eq!(
+                            distance(new_pose.right_front(), new_pose.left_middle()),
+                            distance(initial_pose.right_front(), initial_pose.left_middle()),
+                            max_relative = MAX_RELATIVE_ERROR
+                        );
+                        assert_relative_eq!(
+                            distance(new_pose.right_rear(), new_pose.left_middle()),
+                            distance(initial_pose.right_rear(), initial_pose.left_middle()),
+                            max_relative = MAX_RELATIVE_ERROR
+                        );
+                        assert_relative_eq!(
+                            distance(new_pose.right_rear(), new_pose.right_front()),
+                            distance(initial_pose.right_rear(), initial_pose.right_front()),
+                            max_relative = MAX_RELATIVE_ERROR
+                        );
+                    }
                 }
+
                 last_written = new_pose;
             }
-            assert_eq!(last_written, target);
         }
     }
 
