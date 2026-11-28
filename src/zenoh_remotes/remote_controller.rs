@@ -6,7 +6,7 @@ use crate::ioc_container::IocContainer;
 use crate::lidar::LidarServiceController;
 use crate::motion_controller::gait::GaitType;
 use crate::motion_controller::walking::{
-    DEFAULT_STEP_DISTANCE, DEFAULT_STEP_HEIGHT, DEFAULT_STEP_TIME,
+    DEFAULT_STEP_DISTANCE, DEFAULT_STEP_HEIGHT, DEFAULT_STEP_TIME, FAST_STEP_TIME,
 };
 use crate::motion_controller::{self, SingleLegCommand};
 use crate::speech::SpeechService;
@@ -431,7 +431,7 @@ impl GamepadController {
         }
         if left_paddle_pressed {
             self.walking_config.max_step_distance_m = 0.03;
-            self.walking_config.step_time = Duration::from_millis(400);
+            self.walking_config.step_time = FAST_STEP_TIME;
             tokio::spawn(async move {
                 _ = IocContainer::global_instance()
                     .service::<SpeechService>()
