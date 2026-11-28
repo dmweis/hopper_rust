@@ -71,6 +71,24 @@ with `imu.serial_port: /dev/hopper_imu` and the old `[0.0, 0.0, 1.0]` axis
 automatically use the face default. To configure a different mounting, remove
 the old `imu.serial_port` setting and set `imu.up_axis` explicitly.
 
+## Face tracking
+
+With face tracking on (the switch on the web interface's Actions page), Hopper turns and tilts its body to look at the nearest face it sees with the camera.
+It's a port of `hopper_face_detection` from [Hopper_ROS](https://github.com/dmweis/Hopper_ROS) with the same parameters, kept simple for the Raspberry Pi 3:
+a Haar cascade (`haarcascade_frontalface_default.xml`) finds the biggest face, `goodFeaturesToTrack` picks up to 200 points on it,
+and Lucas-Kanade optical flow follows the points until every one is lost. Then it looks for a face again.
+Every frame the body turns 2° times how far the face is from the center of the image (−1 to 1), up to 18° left or right, 20° up and 12° down.
+
+The eyes breathe red while there's no face, purple while following one, and blue once it's centered.
+Posing the body from the web remote or the Steam Controller takes over from face tracking until the pose ends.
+Turning face tracking off makes the body look straight ahead again and puts the eyes back.
+It's off whenever Hopper starts. Voice commands can turn it on and off too (the `enable_face_tracking` function).
+The camera only runs while face tracking is on or something subscribes to `hopper/camera/image`, and is off the rest of the time.
+
+Face tracking needs OpenCV, so it's behind the `face_tracking` cargo feature and only builds on Linux.
+The Dockerfile builds a static OpenCV with only the modules it uses and links it into the hopper binary, so the robot doesn't need OpenCV installed.
+It logs how fast it runs every 10 seconds while it's on (`Face tracking rate` in `journalctl -u hopper-rust`).
+
 ## Test OpenAI without the wake word
 
 Run these on Hopper with the Zenoh 0.11 CLI. The CLI discovers Hopper's loopback port with multicast scouting. Start the subscriber in one shell to see the reply and conversation history.
@@ -95,7 +113,7 @@ On an iPhone, *Add to Home Screen* gives it a full screen app.
   On a laptop: WASD or the arrow keys walk, Q and E turn, Space stops.
 * **Settings**: gait and every walking setting from the table below, body height, servo compliance and speed, and a button that resets them all to the startup defaults.
   Settings aren't saved, so restarting the service also resets them.
-* **Actions**: moves and dances, face color and animation, sounds and speech, and separate LiDAR and high five switches.
+* **Actions**: moves and dances, face color and animation, sounds and speech, separate LiDAR and high five switches, and a [face tracking](#face-tracking) switch.
 * **Map**: controls the [LiDAR mapping service](https://github.com/dmweis/hopper-lidar-mapping) running beside Hopper.
   Start mapping, save the map under a name, localize against a saved map, and delete maps. The page draws the map and where Hopper is in it.
   Localizing searches the whole map for Hopper by default. Turn that off to enter a starting position instead.

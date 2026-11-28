@@ -130,6 +130,8 @@ export interface Status {
   lidar_active: boolean | null;
   /** null when the robot has no lidar */
   high_fives_active: boolean | null;
+  /** null when Hopper was built without face tracking or it failed to start */
+  face_tracking_active: boolean | null;
   /** null when the mapping client is turned off in Hopper's settings */
   mapping: MappingServiceStatus | null;
   /** Latest requested state, or null when the Wakeword control is unavailable */
@@ -295,6 +297,8 @@ export type ClientMessage =
   | { type: "set_lidar"; active: boolean }
   /** turning high fives on also turns the LiDAR on */
   | { type: "set_high_fives"; active: boolean }
+  /** while it's on Hopper turns to look at faces */
+  | { type: "set_face_tracking"; active: boolean }
   | { type: "set_wake_word_listening"; listening: boolean }
   | { type: "mapping"; command: MappingCommand }
   | { type: "mapping_list_maps" }

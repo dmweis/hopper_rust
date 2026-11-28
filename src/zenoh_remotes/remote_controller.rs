@@ -1,5 +1,6 @@
 use crate::body_controller::motor_controller::{HexapodCompliance, HexapodMotorSpeed};
 use crate::error::HopperResult;
+use crate::face_tracking::{LookAngles, LookReceiver};
 use crate::hexapod::{HexapodTypes, LegFlags, TripodLegType};
 use crate::ioc_container::IocContainer;
 use crate::mapping_client::MappingClient;
@@ -100,6 +101,7 @@ pub async fn simple_zenoh_controller(
     web_link: ControlLink,
     mapping: Option<MappingClient>,
     sensors: Sensors,
+    mut face_look: LookReceiver,
 ) -> anyhow::Result<()> {
     let ControlLink {
         commands: mut web_commands,
@@ -234,6 +236,10 @@ pub async fn simple_zenoh_controller(
                     motion_controller.set_command(move_command);
                 }
             }
+            Some(()) = look_changed(&mut face_look) => {
+                let look = *face_look.borrow_and_update();
+                gamepad_controller.set_face_look(look, motion_controller);
+            }
             _ = tokio::signal::ctrl_c() => {
                 info!("Got ctrl-c");
                 break;
@@ -250,6 +256,14 @@ pub async fn simple_zenoh_controller(
     }
     info!("Exiting control loop");
     Ok(())
+}
+
+/// Waits for face tracking to move the head, or forever once face tracking is gone
+async fn look_changed(receiver: &mut LookReceiver) -> Option<()> {
+    if receiver.changed().await.is_ok() {
+        return Some(());
+    }
+    std::future::pending().await
 }
 
 async fn handle_stance_command(
@@ -318,6 +332,12 @@ struct GamepadController {
     gamepad_last_motion: Option<Instant>,
     compliance_slope: u8,
     motor_speed: u16,
+    /// Where face tracking wants the body to look, `None` while it's off
+    face_look: Option<LookAngles>,
+    /// The web remote is posing the body, face tracking waits until it stops
+    web_posing: bool,
+    /// The Steam Controller is posing the body or moving a leg, face tracking waits until it stops
+    gamepad_posing: bool,
 }
 
 impl Default for GamepadController {
@@ -348,6 +368,9 @@ impl Default for GamepadController {
             gamepad_last_motion: None,
             compliance_slope: STARTUP_COMPLIANCE_SLOPE,
             motor_speed: STARTUP_MOTOR_SPEED,
+            face_look: None,
+            web_posing: false,
+            gamepad_posing: false,
         }
     }
 }
@@ -425,11 +448,32 @@ impl GamepadController {
         }
     }
 
+    /// Body rotation while not posing: looking at a face, or straight ahead
+    fn neutral_rotation(&self) -> UnitQuaternion<f32> {
+        self.face_look
+            .map(|look| look.body_rotation())
+            .unwrap_or_default()
+    }
+
+    /// Face tracking moved the head
+    fn set_face_look(
+        &mut self,
+        look: Option<LookAngles>,
+        controller: &mut motion_controller::MotionController,
+    ) {
+        self.face_look = look;
+        // remotes posing the body win over face tracking
+        if !self.web_posing && !self.gamepad_posing {
+            controller.set_transformation(self.neutral_translation(), self.neutral_rotation());
+        }
+    }
+
     /// Stop walking and go back to the neutral pose
     fn stop_web(&mut self, controller: &mut motion_controller::MotionController) {
         self.web_last_command = None;
+        self.web_posing = false;
         controller.clear_single_leg_command();
-        controller.set_transformation(self.neutral_translation(), Default::default());
+        controller.set_transformation(self.neutral_translation(), self.neutral_rotation());
         controller.set_command(self.move_command(0.0, 0.0, 0.0));
     }
 
@@ -471,7 +515,8 @@ impl GamepadController {
                     info!("Web remote driving");
                 }
                 controller.clear_single_leg_command();
-                controller.set_transformation(self.neutral_translation(), Default::default());
+                controller.set_transformation(self.neutral_translation(), self.neutral_rotation());
+                self.web_posing = false;
                 controller.set_command(self.move_command(
                     stick(x) * step,
                     stick(y) * step,
@@ -502,6 +547,7 @@ impl GamepadController {
                 controller.clear_single_leg_command();
                 controller.set_command(self.move_command(0.0, 0.0, 0.0));
                 controller.set_transformation(translation, rotation);
+                self.web_posing = true;
                 self.web_last_command = Some(Instant::now());
             }
             ControlCommand::Stop => {
@@ -585,7 +631,7 @@ impl GamepadController {
         self.height_offset = height_offset.clamp(-0.03, 0.05);
         // while driving the next drive or pose command picks it up
         if self.web_last_command.is_none() && !self.gamepad_has_priority() {
-            controller.set_transformation(self.neutral_translation(), Default::default());
+            controller.set_transformation(self.neutral_translation(), self.neutral_rotation());
         }
     }
 
@@ -782,8 +828,10 @@ impl GamepadController {
             self.gamepad_last_motion = Some(Instant::now());
             if self.web_last_command.take().is_some() {
                 info!("Steam Controller took over from the web remote");
+                self.web_posing = false;
             }
         }
+        self.gamepad_posing = lb_down || rb_down || lt_down;
 
         if a_pressed {
             info!("Setting stance to standing");
@@ -893,10 +941,7 @@ impl GamepadController {
                 self.walking_config.aggressive_leg_lift,
             );
 
-            controller.set_transformation(
-                Vector3::new(0.0, 0.0, -self.height_offset),
-                Default::default(),
-            );
+            controller.set_transformation(self.neutral_translation(), self.neutral_rotation());
             controller.set_command(move_command);
         } else if lt_down {
             let x = get_axis(Axis::LeftStickY, gamepad_message) * 0.07;
@@ -910,7 +955,7 @@ impl GamepadController {
         } else if self.web_last_command.is_none() && !self.navigation.active() {
             // Leave the movement command alone when the web remote or navigator owns it.
             controller.clear_single_leg_command();
-            controller.set_transformation(self.neutral_translation(), Default::default());
+            controller.set_transformation(self.neutral_translation(), self.neutral_rotation());
             controller.set_command(self.move_command(0.0, 0.0, 0.0));
         }
 

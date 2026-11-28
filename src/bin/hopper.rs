@@ -7,6 +7,7 @@ use hopper_rust::{
     configuration::get_configuration,
     error::HopperError,
     face::FaceController,
+    face_tracking,
     high_five::HighFiveDetector,
     hopper_body_config, ik_controller,
     imu::{imu_enabled_from_env, start_imu_driver, OrientationStatus, IMU_ENABLE_ENV_VAR},
@@ -217,8 +218,31 @@ async fn main() -> Result<()> {
         info!("Web interface disabled");
     }
 
+    let (face_look_sender, face_look_receiver) = face_tracking::look_channel();
     #[cfg(target_os = "linux")]
-    start_camera(zenoh_session.clone(), &app_config.camera).await?;
+    {
+        // off at startup, remotes find it in the IoC container once face tracking is running
+        let face_tracking_service = face_tracking::FaceTrackingService::default();
+        let camera_frames = start_camera(zenoh_session.clone(), &app_config.camera, {
+            let face_tracking_service = face_tracking_service.clone();
+            move || face_tracking_service.is_active()
+        })
+        .await?;
+        #[cfg(feature = "face_tracking")]
+        match face_tracking::start_face_tracking(
+            camera_frames,
+            face_look_sender,
+            ioc_container.service::<FaceController>()?,
+            face_tracking_service.clone(),
+        ) {
+            Ok(()) => ioc_container.register(face_tracking_service),
+            Err(error) => error!("Failed to start face tracking: {error:#}"),
+        }
+        #[cfg(not(feature = "face_tracking"))]
+        drop((camera_frames, face_look_sender, face_tracking_service));
+    }
+    #[cfg(not(target_os = "linux"))]
+    drop(face_look_sender);
 
     let open_ai_service = start_openai_controller(
         &app_config.openai.api_key,
@@ -268,6 +292,7 @@ async fn main() -> Result<()> {
         control_link,
         mapping_client,
         sensors,
+        face_look_receiver,
     )
     .await
     .context("Controller reader failed")?;

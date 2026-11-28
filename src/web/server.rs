@@ -1,6 +1,7 @@
 use super::protocol::{self, ClientMessage, ServerMessage, Status};
 use super::{assets, ControlCommand, WebLink};
 use crate::configuration::WebConfig;
+use crate::face_tracking::FaceTrackingService;
 use crate::ioc_container::IocContainer;
 use crate::mapping_client::MappingClient;
 use crate::motion_controller::MotionStatus;
@@ -322,6 +323,9 @@ async fn send_status(socket: &mut WebSocket, state: &AppState) -> anyhow::Result
         motion: *state.motion_status.borrow(),
         lidar_active: sensors.as_ref().map(|sensors| sensors.lidar_active()),
         high_fives_active: sensors.as_ref().map(|sensors| sensors.high_fives_active()),
+        face_tracking_active: IocContainer::global_instance()
+            .get::<FaceTrackingService>()
+            .map(|face_tracking| face_tracking.is_active()),
         mapping: state
             .mapping
             .as_ref()
@@ -424,6 +428,14 @@ async fn handle_message(
             match IocContainer::global_instance().service::<Sensors>() {
                 Ok(sensors) => sensors.set_high_fives(active),
                 Err(_) => warn!("Lidar services not available"),
+            }
+            return;
+        }
+        ClientMessage::SetFaceTracking { active } => {
+            info!(active, "Web remote setting face tracking");
+            match IocContainer::global_instance().get::<FaceTrackingService>() {
+                Some(face_tracking) => face_tracking.set_active(active),
+                None => warn!("Face tracking not available"),
             }
             return;
         }
