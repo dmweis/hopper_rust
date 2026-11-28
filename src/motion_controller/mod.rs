@@ -929,6 +929,10 @@ impl MotionControllerLoop {
                     interval.tick().await;
                 }
             } else {
+                if self.leg_odometry.pose().walking {
+                    self.leg_odometry.set_walking(false);
+                    self.odometry_sender.send_replace(self.leg_odometry.pose());
+                }
                 // sleep if not standing
                 self.control_loop_rate_tracker.tick();
                 interval.tick().await;
