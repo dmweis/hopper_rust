@@ -12,7 +12,7 @@ fn main() {
 
 /// Generate a list of the built frontend files in `web/dist` for `src/web/assets.rs`
 ///
-/// The frontend is built separately with `make web` (or in the Docker build).
+/// The frontend is built separately with `just web` (or in the Docker build).
 /// Without it the binary serves a page saying so.
 fn embed_web_assets() {
     let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/dist");
@@ -34,11 +34,11 @@ fn embed_web_assets() {
             ));
         }
     } else {
-        println!("cargo:warning=web/dist not found, run `make web` to build the web interface");
+        println!("cargo:warning=web/dist not found, run `just web` to build the web interface");
         entries.push_str(&format!(
             "    (\"index.html\", {:?}.as_bytes()),\n",
             "<!doctype html><title>Hopper</title>\
-             <p>The web interface wasn't built. Run <code>make web</code> and rebuild.</p>"
+             <p>The web interface wasn't built. Run <code>just web</code> and rebuild.</p>"
         ));
     }
 

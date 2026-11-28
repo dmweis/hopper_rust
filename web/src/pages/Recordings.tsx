@@ -145,7 +145,7 @@ export function Recordings({ current, online, confirm }: Props) {
         online && recordings && <p class="note">No recordings yet.</p>
       )}
       <p class="note">
-        Copy them to a computer with <code>make pull-recordings</code> in hopper-lidar-mapping, or with <code>curl http://hopper:8080/api/recordings</code>.
+        Copy them to a computer with <code>just pull-recordings</code> in hopper-lidar-mapping, or with <code>curl http://hopper:8080/api/recordings</code>.
       </p>
     </Section>
   );

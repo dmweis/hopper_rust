@@ -142,7 +142,7 @@ curl -O http://hopper:8080/api/recordings/hall-loop.poses.jsonl
 curl -X DELETE http://hopper:8080/api/recordings/hall-loop
 ```
 
-`make pull-recordings` in hopper-lidar-mapping downloads every new recording into its `data/recordings/`.
+`just pull-recordings` in hopper-lidar-mapping downloads every new recording into its `data/recordings/`.
 
 High fives need the LiDAR, so turning high fives on also turns the LiDAR on, and turning the LiDAR off stops high fives.
 The LiDAR also turns on when the mapping service starts mapping, localizing or recording, and off when it stops all of them, unless high fives are on.
@@ -167,14 +167,14 @@ mapping:
   prefix: "hopper/lidar/mapping/v1"
 ```
 
-The frontend lives in `web/` (Preact, TypeScript, Vite). `make build-docker` builds it, and `build.rs` embeds `web/dist` in the binary.
+The frontend lives in `web/` (Preact, TypeScript, Vite). `just build-docker` builds it, and `build.rs` embeds `web/dist` in the binary.
 For working on it locally, with Node installed:
 
 ```shell
-make web-mock   # fake robot on port 8090, logs what the page sends
-make web-dev    # http://localhost:5173, proxies to the fake robot
-HOPPER=http://hopper:8080 make web-dev   # or to the real robot
-make web        # build web/dist, then cargo build embeds it
+just web-mock   # fake robot on port 8090, logs what the page sends
+just web-dev    # http://localhost:5173, proxies to the fake robot
+HOPPER=http://hopper:8080 just web-dev   # or to the real robot
+just web        # build web/dist, then cargo build embeds it
 ```
 
 The messages are defined in `src/web/protocol.rs` and mirrored in `web/src/protocol.ts`.
