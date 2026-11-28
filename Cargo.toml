@@ -33,17 +33,12 @@ maintainer-scripts = "debian/"
 name = "hopper"
 
 [[bin]]
-name = "visualizer"
-required-features = ["visualizer"]
-
-[[bin]]
 name = "remote_controller"
-required-features = ["visualizer"]
+required-features = ["gilrs"]
 
 [features]
 audio = ["rodio"]
-default = ["visualizer", "audio", "gilrs"]
-visualizer = ["kiss3d", "gilrs"]
+default = ["audio", "gilrs"]
 
 [dependencies]
 
@@ -104,8 +99,6 @@ async-openai = {version = "0.43", features = ["audio", "chat-completion"]}
 serialport = {version = "4.9", default-features = false}
 
 gilrs = {version = "0.11", optional = true, features = ["serde-serialize"]}
-# kiss3d 0.35 pins nalgebra 0.30 and shares its types; both held back together.
-kiss3d = {optional = true, version = "0.35"}
 last-message-channel = {branch = "main", git = "https://github.com/dmweis/last-message-channel"}
 mint = "0.5"
 nalgebra = {version = "0.30", features = ["serde-serialize"]}

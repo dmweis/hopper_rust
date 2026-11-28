@@ -4,8 +4,6 @@ pub mod gait;
 mod gait_selector;
 pub mod phoenix;
 pub mod stance;
-#[cfg(feature = "visualizer")]
-pub mod visualizer;
 pub mod walking;
 
 use crate::body_controller::motor_controller::{HexapodCompliance, HexapodMotorSpeed};

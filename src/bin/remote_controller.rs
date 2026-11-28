@@ -7,7 +7,7 @@ use std::net::UdpSocket;
 use std::{thread::sleep, time::Duration};
 use tracing::*;
 
-/// Visualize Hopper
+/// Control Hopper with a gamepad over UDP
 #[derive(Parser)]
 #[command(author, version)]
 struct Args {
