@@ -59,8 +59,9 @@ const DIRECTION_DECELERATION: f32 = 0.1;
 /// Rate at which the rotation command slows down in radians per cycle
 const ROTATION_DECELERATION: f32 = 60.0 * PI / 180.0;
 /// Legs that are less than this far through their swing window when the engine
-/// starts begin a shortened swing right away instead of waiting for the next cycle
-const MAX_LATE_SWING_START: f32 = 0.6;
+/// starts begin a shortened swing right away instead of waiting for the next cycle.
+/// Keeps those swings at most 1.5 times as fast as a normal one.
+const MAX_LATE_SWING_START: f32 = 1.0 / 3.0;
 const STOPPED_EPSILON: f32 = 1e-5;
 /// Furthest the balance mode may shift the body
 const MAX_BALANCE_SHIFT: f32 = 0.025;
@@ -84,9 +85,22 @@ pub struct GaitConfig {
     ///
     /// Similar to the balance mode of Phoenix.
     pub balance: bool,
-    /// How far towards the center of the grounded feet the body shifts.
-    /// 0.0 is no shift, 1.0 centers the body over them.
+    /// How far towards the most stable spot the body shifts.
+    /// 0.0 is no shift, 1.0 is all the way.
     pub balance_strength: f32,
+    /// Scales how much of the cycle each leg spends in the air. 0.5 to 1.0.
+    ///
+    /// A swing still lasts `step_time`, so lower values make the cycle longer:
+    /// more feet on the ground, slower and steadier walking.
+    /// Like changing Phoenix's `TLDivFactor`.
+    /// Applied when the robot starts walking.
+    pub swing_scale: f32,
+    /// Portion of the swing at each end where the foot only moves up or down. 0.0 to 0.3.
+    ///
+    /// Lifts the foot clear before it swings forward and sets it down vertically,
+    /// so it doesn't scuff. Similar to the half lift positions of Phoenix.
+    /// Applied when the robot starts walking.
+    pub vertical_lift: f32,
 }
 
 impl Default for GaitConfig {
@@ -94,6 +108,29 @@ impl Default for GaitConfig {
         Self {
             balance: false,
             balance_strength: 1.0,
+            swing_scale: 1.0,
+            vertical_lift: 0.0,
+        }
+    }
+}
+
+impl GaitConfig {
+    pub const MIN_SWING_SCALE: f32 = 0.5;
+    pub const MAX_VERTICAL_LIFT: f32 = 0.3;
+
+    fn swing_scale(&self) -> f32 {
+        if self.swing_scale.is_finite() {
+            self.swing_scale.clamp(Self::MIN_SWING_SCALE, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    fn vertical_lift(&self) -> f32 {
+        if self.vertical_lift.is_finite() {
+            self.vertical_lift.clamp(0.0, Self::MAX_VERTICAL_LIFT)
+        } else {
+            0.0
         }
     }
 }
@@ -290,6 +327,14 @@ impl GaitPattern {
         self.lift_off_phases
     }
 
+    /// Same lift off phases with each leg spending `scale` times as long in the air
+    fn with_swing_scale(self, scale: f32) -> Self {
+        Self {
+            swing_fraction: self.swing_fraction * scale,
+            ..self
+        }
+    }
+
     fn leg_phase(&self, cycle_phase: f32, leg: usize) -> f32 {
         (cycle_phase - self.lift_off_phases[leg]).rem_euclid(1.0)
     }
@@ -332,6 +377,9 @@ pub struct GaitEngine {
     /// Ramped version of the commanded rotation per stance
     rotation: f32,
     config: GaitConfig,
+    /// Swing settings latched when walking started
+    swing_scale: f32,
+    vertical_lift: f32,
     /// Body offset applied by balance mode
     balance_shift: Vector2<f32>,
     /// Last written positions, including the balance shift
@@ -355,6 +403,8 @@ impl GaitEngine {
             direction: Vector2::zeros(),
             rotation: 0.0,
             config: GaitConfig::default(),
+            swing_scale: 1.0,
+            vertical_lift: 0.0,
             balance_shift: Vector2::zeros(),
             output: LegPositions::from_legs([&Point3::origin(); 6]),
         }
@@ -364,7 +414,10 @@ impl GaitEngine {
         self.config
     }
 
-    /// Change tunable parameters. Takes effect on the next tick.
+    /// Change tunable parameters
+    ///
+    /// Balance settings take effect on the next tick.
+    /// Swing settings take effect the next time the robot starts walking.
     pub fn set_config(&mut self, config: GaitConfig) {
         self.config = config;
     }
@@ -409,7 +462,9 @@ impl GaitEngine {
     ///
     /// The pose doesn't have to be neutral, legs are brought back in line during the first cycle.
     pub fn start(&mut self, pose: &LegPositions) {
-        let Some(pattern) = self.gait.pattern() else {
+        self.swing_scale = self.config.swing_scale();
+        self.vertical_lift = self.config.vertical_lift();
+        let Some(pattern) = self.pattern() else {
             return;
         };
         self.active = true;
@@ -429,6 +484,13 @@ impl GaitEngine {
         }
     }
 
+    /// Pattern of the current gait with swing settings applied
+    fn pattern(&self) -> Option<GaitPattern> {
+        self.gait
+            .pattern()
+            .map(|pattern| pattern.with_swing_scale(self.swing_scale))
+    }
+
     /// Last written positions
     pub fn positions(&self) -> LegPositions {
         self.output
@@ -439,7 +501,7 @@ impl GaitEngine {
     /// `neutral` is the stance the robot would stand in if not walking.
     /// It may change between ticks.
     pub fn tick(&mut self, dt: f32, neutral: &LegPositions, command: &MoveCommand) -> LegPositions {
-        let Some(pattern) = self.gait.pattern() else {
+        let Some(pattern) = self.pattern() else {
             self.active = false;
             return self.positions();
         };
@@ -533,6 +595,7 @@ impl GaitEngine {
                         progress,
                         command.step_height(),
                         command.aggressive_leg_lift(),
+                        self.vertical_lift,
                     );
                 }
                 Some(_) => {
@@ -751,16 +814,22 @@ fn convex_hull(points: &[Vector2<f32>]) -> Vec<Vector2<f32>> {
     hull
 }
 
+/// Foot position `progress` (0.0 to 1.0) of the way through a swing
+///
+/// `vertical_lift` is the portion of the swing at each end where the foot only moves vertically
 fn swing_position(
     swing: &Swing,
     touchdown: &Point3<f32>,
     progress: f32,
     step_height: f32,
     aggressive_leg_lift: bool,
+    vertical_lift: f32,
 ) -> Point3<f32> {
     let progress = progress.clamp(0.0, 1.0);
+    let vertical_lift = vertical_lift.clamp(0.0, GaitConfig::MAX_VERTICAL_LIFT);
+    let horizontal = ((progress - vertical_lift) / (1.0 - 2.0 * vertical_lift)).clamp(0.0, 1.0);
     // ease in and out so the foot rises before it moves forward
-    let horizontal_progress = (1.0 - (progress * PI).cos()) / 2.0;
+    let horizontal_progress = (1.0 - (horizontal * PI).cos()) / 2.0;
     let xy = swing.lift_off.xy().coords
         + (touchdown.xy().coords - swing.lift_off.xy().coords) * horizontal_progress;
     let base_height = swing.lift_off.z + (touchdown.z - swing.lift_off.z) * progress;
@@ -1246,6 +1315,167 @@ mod tests {
         }
     }
 
+    fn configured_engine(gait: GaitType, config: GaitConfig) -> GaitEngine {
+        let mut engine = GaitEngine::new(gait);
+        engine.set_config(config);
+        engine
+    }
+
+    #[test]
+    fn shorter_swing_keeps_more_feet_down() {
+        let neutral = relaxed_stance();
+        let command = walk_command(0.025, 0.0, 0.0);
+        let short = GaitConfig {
+            swing_scale: 0.5,
+            ..Default::default()
+        };
+        for gait in new_gaits() {
+            let ticks = cycle_ticks(gait) * 8;
+            let mut normal = GaitEngine::new(gait);
+            let mut shortened = configured_engine(gait, short);
+            normal.start(neutral);
+            shortened.start(neutral);
+            let mut normal_min_down = 6;
+            let mut shortened_min_down = 6;
+            for tick in 0..ticks {
+                normal.tick(DT, neutral, &command);
+                shortened.tick(DT, neutral, &command);
+                if tick > ticks / 2 {
+                    normal_min_down = normal_min_down.min(grounded(&normal).len());
+                    shortened_min_down = shortened_min_down.min(grounded(&shortened).len());
+                }
+            }
+            assert!(
+                shortened_min_down >= normal_min_down,
+                "{gait:?} {shortened_min_down} feet down with short swing, {normal_min_down} without"
+            );
+            assert!(
+                min_stability_margin(configured_engine(gait, short), &command)
+                    >= min_stability_margin(GaitEngine::new(gait), &command) - 0.001,
+                "{gait:?} got less stable with a shorter swing"
+            );
+        }
+        // ripple with half the swing lifts one leg at a time
+        let mut engine = configured_engine(GaitType::Ripple, short);
+        engine.start(neutral);
+        for _ in 0..cycle_ticks(GaitType::Ripple) * 8 {
+            engine.tick(DT, neutral, &command);
+            assert!(grounded(&engine).len() >= 5);
+        }
+    }
+
+    #[test]
+    fn shorter_swing_walks_slower() {
+        let neutral = relaxed_stance();
+        let half_stride = 0.025;
+        let scale = 0.5;
+        let pattern = GaitType::Ripple.pattern().unwrap().with_swing_scale(scale);
+        let swing_time = STEP_TIME.as_secs_f32();
+        let stance_time = swing_time / pattern.swing_fraction() - swing_time;
+        let expected_speed = 2.0 * half_stride / stance_time;
+
+        let mut engine = configured_engine(
+            GaitType::Ripple,
+            GaitConfig {
+                swing_scale: scale,
+                ..Default::default()
+            },
+        );
+        engine.start(neutral);
+        for _ in 0..cycle_ticks(GaitType::Ripple) * 5 {
+            engine.tick(DT, neutral, &walk_command(half_stride, 0.0, 0.0));
+        }
+        let before = engine.legs;
+        engine.tick(DT, neutral, &walk_command(half_stride, 0.0, 0.0));
+        let (before, after) = before
+            .iter()
+            .zip(engine.legs.iter())
+            .find(|(before, after)| before.swing.is_none() && after.swing.is_none())
+            .unwrap();
+        let speed = (before.position.x - after.position.x) / DT;
+        assert_relative_eq!(speed, expected_speed, max_relative = 0.01);
+    }
+
+    #[test]
+    fn swing_settings_apply_on_next_start() {
+        let neutral = relaxed_stance();
+        let command = walk_command(0.025, 0.0, 0.0);
+        let mut engine = GaitEngine::new(GaitType::Ripple);
+        engine.start(neutral);
+        let mut previous = engine.positions();
+        for tick in 0..cycle_ticks(GaitType::Ripple) * 4 {
+            if tick == cycle_ticks(GaitType::Ripple) {
+                engine.set_config(GaitConfig {
+                    swing_scale: 0.5,
+                    vertical_lift: 0.3,
+                    ..Default::default()
+                });
+            }
+            let pose = engine.tick(DT, neutral, &command);
+            // no jumps when settings change mid walk
+            for (leg, (now, before)) in pose.as_legs().iter().zip(previous.as_legs()).enumerate() {
+                assert!(
+                    (**now - *before).norm() < 0.01,
+                    "tick {tick} leg {leg} jumped {} swing {:?} phase {}",
+                    (**now - *before).norm(),
+                    engine.legs[leg].swing,
+                    engine.phase
+                );
+            }
+            previous = pose;
+        }
+        assert_relative_eq!(engine.pattern().unwrap().swing_fraction(), 4.0 / 12.0);
+        while engine.is_active() {
+            engine.tick(DT, neutral, &MoveCommand::default());
+        }
+        engine.start(&engine.positions());
+        assert_relative_eq!(engine.pattern().unwrap().swing_fraction(), 2.0 / 12.0);
+    }
+
+    #[test]
+    fn vertical_lift_moves_foot_straight_up_and_down() {
+        let swing = Swing {
+            lift_off: Point3::new(0.0, 0.0, -0.1),
+            start_progress: 0.0,
+            lift: true,
+        };
+        let touchdown = Point3::new(0.05, 0.0, -0.1);
+        for progress in [0.0, 0.1, 0.2] {
+            let position = swing_position(&swing, &touchdown, progress, 0.03, false, 0.2);
+            assert_relative_eq!(position.x, 0.0);
+        }
+        for progress in [0.8, 0.9, 1.0] {
+            let position = swing_position(&swing, &touchdown, progress, 0.03, false, 0.2);
+            assert_relative_eq!(position.x, 0.05);
+        }
+        let middle = swing_position(&swing, &touchdown, 0.5, 0.03, false, 0.2);
+        assert_relative_eq!(middle, Point3::new(0.025, 0.0, -0.07), epsilon = 1e-6);
+        let lifted = swing_position(&swing, &touchdown, 0.2, 0.03, false, 0.2);
+        assert!(
+            lifted.z > -0.1 + 0.015,
+            "foot only at {} at end of lift",
+            lifted.z
+        );
+    }
+
+    #[test]
+    fn swing_settings_are_clamped() {
+        let config = GaitConfig {
+            swing_scale: 0.1,
+            vertical_lift: 0.9,
+            ..Default::default()
+        };
+        assert_relative_eq!(config.swing_scale(), GaitConfig::MIN_SWING_SCALE);
+        assert_relative_eq!(config.vertical_lift(), GaitConfig::MAX_VERTICAL_LIFT);
+        let config = GaitConfig {
+            swing_scale: f32::NAN,
+            vertical_lift: f32::NAN,
+            ..Default::default()
+        };
+        assert_relative_eq!(config.swing_scale(), 1.0);
+        assert_relative_eq!(config.vertical_lift(), 0.0);
+    }
+
     #[test]
     fn swing_lifts_and_lands() {
         let swing = Swing {
@@ -1254,9 +1484,9 @@ mod tests {
             lift: true,
         };
         let touchdown = Point3::new(0.05, 0.0, -0.1);
-        let start = swing_position(&swing, &touchdown, 0.0, 0.03, false);
-        let middle = swing_position(&swing, &touchdown, 0.5, 0.03, false);
-        let end = swing_position(&swing, &touchdown, 1.0, 0.03, false);
+        let start = swing_position(&swing, &touchdown, 0.0, 0.03, false, 0.0);
+        let middle = swing_position(&swing, &touchdown, 0.5, 0.03, false, 0.0);
+        let end = swing_position(&swing, &touchdown, 1.0, 0.03, false, 0.0);
         assert_relative_eq!(start, swing.lift_off, epsilon = 1e-6);
         assert_relative_eq!(middle, Point3::new(0.025, 0.0, -0.07), epsilon = 1e-6);
         assert_relative_eq!(end, touchdown, epsilon = 1e-6);
