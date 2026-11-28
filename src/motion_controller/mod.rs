@@ -1,5 +1,6 @@
 mod choreographer;
 pub mod folding;
+pub mod gait;
 pub mod stance;
 #[cfg(feature = "visualizer")]
 pub mod visualizer;
@@ -32,6 +33,7 @@ use tracing::*;
 
 use choreographer::Choreographer;
 use folding::FoldingManager;
+use gait::{GaitEngine, GaitType};
 use walking::*;
 
 pub use choreographer::DanceMove;
@@ -90,6 +92,21 @@ impl MotionController {
 
     pub fn get_command(&self) -> MoveCommand {
         self.command.move_command
+    }
+
+    /// Select walking gait
+    ///
+    /// If the robot is walking it will come to a stop before switching
+    pub fn set_gait(&mut self, gait: GaitType) {
+        if self.command.gait != gait {
+            info!("Setting gait to {:?}", gait);
+            self.command.gait = gait;
+            self.command_sender.send(self.command.clone()).unwrap();
+        }
+    }
+
+    pub fn get_gait(&self) -> GaitType {
+        self.command.gait
     }
 
     pub fn set_transformation(&mut self, translation: Vector3<f32>, rotation: UnitQuaternion<f32>) {
@@ -185,6 +202,7 @@ struct MotionControllerCommand {
     linear_translation: Vector3<f32>,
     body_rotation: UnitQuaternion<f32>,
     single_leg_mode_command: Option<SingleLegCommand>,
+    gait: GaitType,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -247,6 +265,8 @@ struct MotionControllerLoop {
     last_hardware_error_sound_player: Instant,
     orientation_status: OrientationStatus,
     last_abduction_speech: Option<Instant>,
+    gait_engine: GaitEngine,
+    last_gait_tick: Instant,
 }
 
 impl MotionControllerLoop {
@@ -280,6 +300,8 @@ impl MotionControllerLoop {
             last_hardware_error_sound_player: Instant::now(),
             orientation_status,
             last_abduction_speech: None,
+            gait_engine: GaitEngine::new(GaitType::default()),
+            last_gait_tick: Instant::now(),
         })
     }
 
@@ -701,7 +723,21 @@ impl MotionControllerLoop {
                     continue;
                 }
 
-                if self.command.move_command.should_move() || self.should_reset_legs() {
+                if self.gait_engine.requested_gait() != self.command.gait {
+                    self.gait_engine.request_gait(self.command.gait);
+                }
+                let classic_gait = self.gait_engine.gait().is_classic();
+
+                if !classic_gait
+                    && (self.command.move_command.should_move()
+                        || self.gait_engine.is_active()
+                        || self.should_reset_legs())
+                {
+                    self.gait_engine_tick().await?;
+                    interval.tick().await;
+                } else if classic_gait
+                    && (self.command.move_command.should_move() || self.should_reset_legs())
+                {
                     self.last_tripod.invert();
                     let target = step_with_relaxed_transformation(
                         &self.last_written_pose,
@@ -762,6 +798,37 @@ impl MotionControllerLoop {
             if let Some(report) = self.control_loop_rate_tracker.report().await? {
                 debug!(?report, "motor move rate");
             }
+        }
+        Ok(())
+    }
+
+    /// Advance the phase based gait engine by one tick
+    async fn gait_engine_tick(&mut self) -> HopperResult<()> {
+        // something else moved the legs since the last gait tick
+        // (high five, single leg mode, error recovery...). Pick up from there.
+        let engine_out_of_sync =
+            self.gait_engine.is_active() && self.gait_engine.positions() != self.last_written_pose;
+        if !self.gait_engine.is_active() || engine_out_of_sync {
+            info!("Starting {:?} gait", self.gait_engine.gait());
+            self.gait_engine.start(&self.last_written_pose);
+            self.last_gait_tick = Instant::now() - TICK_DURATION;
+        }
+        let dt = self.last_gait_tick.elapsed().as_secs_f32();
+        self.last_gait_tick = Instant::now();
+
+        self.shift_transformation();
+        let new_pose =
+            self.gait_engine
+                .tick(dt, &self.transformed_relaxed(), &self.command.move_command);
+        self.ik_controller.move_to_positions(&new_pose).await?;
+        self.last_written_pose = new_pose;
+        self.control_loop_rate_tracker.tick();
+
+        if !self.gait_engine.is_active() {
+            info!("Gait engine stopped");
+            // legs are back in neutral. Classic tripod doesn't need to reset them.
+            self.lrl_reset = true;
+            self.rlr_reset = true;
         }
         Ok(())
     }

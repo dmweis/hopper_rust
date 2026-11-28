@@ -5,7 +5,7 @@ use hopper_rust::error::HopperError;
 use hopper_rust::utilities::RateTracker;
 use hopper_rust::zenoh_remotes::topic_consts::HOPPER_CONTROL_LOOP_RATE;
 use hopper_rust::{hopper_body_config, logging, motion_controller};
-use motion_controller::{visualizer::GroundType, walking::MoveCommand};
+use motion_controller::{gait::GaitType, visualizer::GroundType, walking::MoveCommand};
 use nalgebra::Vector2;
 use std::path::Path;
 use std::{thread::sleep, time::Duration};
@@ -24,6 +24,9 @@ struct Args {
     /// type of floor to draw in visualizer
     #[arg(short, long, default_value = "ChessBoard")]
     ground: GroundType,
+    /// Walking gait. Can be cycled with the gamepad North button.
+    #[arg(long, value_enum, default_value_t = GaitType::default())]
+    gait: GaitType,
     /// Sets the level of verbosity
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -78,11 +81,20 @@ async fn main() -> Result<()> {
     )
     .await?;
 
+    let mut gait = args.gait;
+    motion_controller.set_gait(gait);
+
     // gamepad
     let mut gilrs = Gilrs::new().unwrap();
     loop {
         trace!("Read gamepad");
-        while gilrs.next_event().is_some() {}
+        while let Some(event) = gilrs.next_event() {
+            if let gilrs::EventType::ButtonPressed(gilrs::Button::North, _) = event.event {
+                gait = gait.next();
+                info!("Switching gait to {:?}", gait);
+                motion_controller.set_gait(gait);
+            }
+        }
         if let Some((_, gamepad)) = gilrs.gamepads().next() {
             if gamepad.is_connected() {
                 let x = gamepad.value(gilrs::Axis::LeftStickY);

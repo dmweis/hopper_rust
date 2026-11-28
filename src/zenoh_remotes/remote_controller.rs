@@ -4,6 +4,7 @@ use crate::hexapod::LegFlags;
 use crate::high_five::HighFiveServiceController;
 use crate::ioc_container::IocContainer;
 use crate::lidar::LidarServiceController;
+use crate::motion_controller::gait::GaitType;
 use crate::motion_controller::walking::{
     DEFAULT_STEP_DISTANCE, DEFAULT_STEP_HEIGHT, DEFAULT_STEP_TIME,
 };
@@ -347,6 +348,11 @@ impl GamepadController {
             gamepad_message,
             last_gamepad_message,
         );
+        let right_thumb_pressed = was_button_pressed_since_last_time(
+            Button::RightThumb,
+            gamepad_message,
+            last_gamepad_message,
+        );
 
         if lt_pressed {
             self.single_leg_foot = self.feet_iterator.next().unwrap();
@@ -445,6 +451,21 @@ impl GamepadController {
                     .await;
             });
         }
+
+        if right_thumb_pressed {
+            let gait = self.walking_config.gait.next();
+            self.walking_config.gait = gait;
+            info!("Switching gait to {:?}", gait);
+            tokio::spawn(async move {
+                _ = IocContainer::global_instance()
+                    .service::<SpeechService>()
+                    .expect("Failed to get speech service")
+                    .say_eleven_with_default_voice(&format!("{} gait!", gait.display_name()))
+                    .await;
+            });
+        }
+        // only sends an update if the gait changed
+        controller.set_gait(self.walking_config.gait);
 
         if lb_down {
             // translation mode
@@ -718,6 +739,8 @@ pub struct WalkingConfig {
     step_height_m: f32,
     max_yaw_rate_deg: f32,
     aggressive_leg_lift: bool,
+    #[serde(default)]
+    gait: GaitType,
 }
 
 impl Default for WalkingConfig {
@@ -728,6 +751,7 @@ impl Default for WalkingConfig {
             step_height_m: DEFAULT_STEP_HEIGHT,
             max_yaw_rate_deg: 15.0,
             aggressive_leg_lift: false,
+            gait: GaitType::default(),
         }
     }
 }
@@ -749,6 +773,9 @@ impl WalkingConfig {
         if let Some(aggressive_leg_lift) = msg.aggressive_leg_lift {
             self.aggressive_leg_lift = aggressive_leg_lift;
         }
+        if let Some(gait) = msg.gait {
+            self.gait = gait;
+        }
     }
 }
 
@@ -764,6 +791,8 @@ pub struct WalkingConfigMsg {
     max_yaw_rate_deg: Option<f32>,
     #[serde(default)]
     aggressive_leg_lift: Option<bool>,
+    #[serde(default)]
+    gait: Option<GaitType>,
 }
 
 fn start_controller_reader() -> Receiver<InputMessage> {

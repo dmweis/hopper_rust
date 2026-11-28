@@ -1,0 +1,951 @@
+//! Phase based gait engine
+//!
+//! Inspired by the gait sequencer of the Phoenix hexapod code
+//! (<https://github.com/KurtE/Arduino_Phoenix_Parts>).
+//!
+//! Every gait is described by a [`GaitPattern`]: a repeating cycle in which
+//! each leg lifts off at its own phase and spends a fixed fraction of the
+//! cycle in the air (the swing). The rest of the cycle the leg is on the
+//! ground (the stance).
+//!
+//! Unlike Phoenix, which moves grounded legs by `TravelLength / TLDivFactor`
+//! per step, grounded legs here are integrated as one rigid body: every tick
+//! all of them are transformed by the same body motion. That keeps the
+//! distances between grounded feet constant, so they never drag across the
+//! floor, no matter how many legs are in stance or how far apart their phases are.
+//!
+//! Swinging legs move from where they lifted off to a touchdown point ahead
+//! of their neutral position, so that a full stance carries them to the same
+//! distance behind it.
+//!
+//! `MoveCommand` keeps the same meaning as with the classic tripod:
+//! * `direction` is the half stride: feet touch down `direction` ahead
+//!   of neutral and lift off `direction` behind it
+//! * `rotation` is the yaw covered over one stance
+//! * `step_time` is the duration of a single swing
+//!
+//! Gaits that keep more legs on the ground therefore walk slower for the same
+//! command but are more stable.
+
+use super::walking::MoveCommand;
+use crate::hexapod::HexapodTypes;
+use crate::ik_controller::leg_positions::LegPositions;
+use nalgebra::{Point3, Rotation2, Vector2};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::f32::consts::PI;
+
+/// Longest time step the engine will integrate in one tick
+///
+/// Protects against big jumps if the control loop stalls
+const MAX_TICK_SECONDS: f32 = 0.05;
+/// Shortest swing duration allowed
+const MIN_SWING_SECONDS: f32 = 0.1;
+/// Legs closer than this to their touchdown point don't lift when the robot is stopping
+const SETTLE_DISTANCE: f32 = 0.002;
+/// Hard limit on how far a grounded foot may drift from its neutral position
+///
+/// The ramp on walking speed keeps feet well within this limit.
+/// It only acts as a safety net for the IK.
+const MAX_FOOT_EXCURSION: f32 = 0.07;
+/// Smallest rate at which the walking command speeds up in meters per cycle
+const DIRECTION_ACCELERATION_FLOOR: f32 = 0.005;
+/// Smallest rate at which the rotation command speeds up in radians per cycle
+const ROTATION_ACCELERATION_FLOOR: f32 = 2.0 * PI / 180.0;
+/// Rate at which the walking command slows down in meters per cycle
+///
+/// Slowing down never pushes feet past their stride so it can be quick
+const DIRECTION_DECELERATION: f32 = 0.1;
+/// Rate at which the rotation command slows down in radians per cycle
+const ROTATION_DECELERATION: f32 = 60.0 * PI / 180.0;
+/// Legs that are less than this far through their swing window when the engine
+/// starts begin a shortened swing right away instead of waiting for the next cycle
+const MAX_LATE_SWING_START: f32 = 0.6;
+const STOPPED_EPSILON: f32 = 1e-5;
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GaitType {
+    /// The original step based tripod
+    ///
+    /// Not handled by the [`GaitEngine`]
+    #[default]
+    ClassicTripod,
+    /// Alternating tripod, three legs in the air at a time. Fastest.
+    Tripod,
+    /// Phoenix "Tripple 12". Tripods with legs lifting one after another.
+    StaggeredTripod,
+    /// Legs lift in diagonal pairs, four legs on the ground at all times
+    Tetrapod,
+    /// Phoenix "Ripple 12". Two legs in the air at a time, rippling rear to front.
+    Ripple,
+    /// Phoenix "Wave 24". One leg in the air at a time. Slowest and most stable.
+    Wave,
+}
+
+impl GaitType {
+    pub const ALL: [GaitType; 6] = [
+        GaitType::ClassicTripod,
+        GaitType::Tripod,
+        GaitType::StaggeredTripod,
+        GaitType::Tetrapod,
+        GaitType::Ripple,
+        GaitType::Wave,
+    ];
+
+    /// Next gait in [`GaitType::ALL`], wraps around
+    pub fn next(self) -> Self {
+        let index = Self::ALL.iter().position(|gait| *gait == self).unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            GaitType::ClassicTripod => "classic tripod",
+            GaitType::Tripod => "tripod",
+            GaitType::StaggeredTripod => "staggered tripod",
+            GaitType::Tetrapod => "tetrapod",
+            GaitType::Ripple => "ripple",
+            GaitType::Wave => "wave",
+        }
+    }
+
+    pub fn is_classic(self) -> bool {
+        self == GaitType::ClassicTripod
+    }
+
+    /// Phase pattern for this gait. `None` for the classic tripod.
+    pub fn pattern(self) -> Option<GaitPattern> {
+        // Phases are fractions of a cycle at which each leg lifts off.
+        // Phoenix gaits are converted from their tables as
+        // phase = (GaitLegNr - first GaitLegNr) / StepsInGait
+        // swing = (StepsInGait - TLDivFactor) / StepsInGait
+        let pattern = match self {
+            GaitType::ClassicTripod => return None,
+            GaitType::Tripod => GaitPattern::new(
+                // Phoenix Tripod 8: 8 steps, legs at 1 or 5, TLDivFactor 4
+                LegPhases {
+                    left_front: 0.0,
+                    left_middle: 0.5,
+                    left_rear: 0.0,
+                    right_front: 0.5,
+                    right_middle: 0.0,
+                    right_rear: 0.5,
+                },
+                0.5,
+            ),
+            GaitType::StaggeredTripod => GaitPattern::new(
+                // Phoenix Tripple 12: RR 5, RM 10, RF 3, LR 11, LM 4, LF 9
+                // 12 steps, TLDivFactor 8
+                LegPhases {
+                    left_front: 6.0 / 12.0,
+                    left_middle: 1.0 / 12.0,
+                    left_rear: 8.0 / 12.0,
+                    right_front: 0.0,
+                    right_middle: 7.0 / 12.0,
+                    right_rear: 2.0 / 12.0,
+                },
+                4.0 / 12.0,
+            ),
+            GaitType::Tetrapod => GaitPattern::new(
+                // Not in Phoenix. Diagonal pairs moving rear to front:
+                // (left rear, right middle) -> (left middle, right front) -> (left front, right rear)
+                LegPhases {
+                    left_front: 2.0 / 3.0,
+                    left_middle: 1.0 / 3.0,
+                    left_rear: 0.0,
+                    right_front: 1.0 / 3.0,
+                    right_middle: 0.0,
+                    right_rear: 2.0 / 3.0,
+                },
+                1.0 / 3.0,
+            ),
+            GaitType::Ripple => GaitPattern::new(
+                // Phoenix Ripple 12: RR 7, RM 11, RF 3, LR 1, LM 5, LF 9
+                // 12 steps, TLDivFactor 8
+                LegPhases {
+                    left_front: 8.0 / 12.0,
+                    left_middle: 4.0 / 12.0,
+                    left_rear: 0.0,
+                    right_front: 2.0 / 12.0,
+                    right_middle: 10.0 / 12.0,
+                    right_rear: 6.0 / 12.0,
+                },
+                4.0 / 12.0,
+            ),
+            GaitType::Wave => GaitPattern::new(
+                // Phoenix Wave 24: RR 13, RM 17, RF 21, LR 1, LM 5, LF 9
+                // 24 steps, TLDivFactor 20
+                LegPhases {
+                    left_front: 8.0 / 24.0,
+                    left_middle: 4.0 / 24.0,
+                    left_rear: 0.0,
+                    right_front: 20.0 / 24.0,
+                    right_middle: 16.0 / 24.0,
+                    right_rear: 12.0 / 24.0,
+                },
+                4.0 / 24.0,
+            ),
+        };
+        Some(pattern)
+    }
+}
+
+/// Lift off phase per leg. Named fields keep the gait tables readable.
+struct LegPhases {
+    left_front: f32,
+    left_middle: f32,
+    left_rear: f32,
+    right_front: f32,
+    right_middle: f32,
+    right_rear: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GaitPattern {
+    /// Phase at which each leg lifts off, in [`HexapodTypes::as_legs`] order
+    lift_off_phases: [f32; 6],
+    /// Fraction of the cycle a leg spends in the air
+    swing_fraction: f32,
+}
+
+impl GaitPattern {
+    fn new(phases: LegPhases, swing_fraction: f32) -> Self {
+        let phases = HexapodTypes::new(
+            phases.left_front,
+            phases.left_middle,
+            phases.left_rear,
+            phases.right_front,
+            phases.right_middle,
+            phases.right_rear,
+        );
+        let legs = phases.as_legs();
+        Self {
+            lift_off_phases: legs.map(|phase| *phase),
+            swing_fraction,
+        }
+    }
+
+    /// Fraction of the cycle a leg spends in the air
+    pub fn swing_fraction(&self) -> f32 {
+        self.swing_fraction
+    }
+
+    /// Fraction of the cycle a leg spends on the ground
+    pub fn duty_factor(&self) -> f32 {
+        1.0 - self.swing_fraction
+    }
+
+    /// Phase at which each leg lifts off, in [`HexapodTypes::as_legs`] order
+    pub fn lift_off_phases(&self) -> [f32; 6] {
+        self.lift_off_phases
+    }
+
+    fn leg_phase(&self, cycle_phase: f32, leg: usize) -> f32 {
+        (cycle_phase - self.lift_off_phases[leg]).rem_euclid(1.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Swing {
+    lift_off: Point3<f32>,
+    /// Progress through the swing window at which the swing started
+    ///
+    /// Zero unless the leg was already inside its window when the engine started
+    start_progress: f32,
+    /// If false the leg slides to its touchdown point without lifting
+    ///
+    /// Used for legs that are already in place while stopping
+    lift: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LegState {
+    position: Point3<f32>,
+    swing: Option<Swing>,
+    /// Was the leg inside its swing window last tick
+    ///
+    /// Swings only start on entering the window.
+    /// A leg that is mid window when the engine starts waits for the next cycle.
+    in_swing_window: bool,
+    /// Leg is at its neutral position since the robot stopped
+    settled: bool,
+}
+
+pub struct GaitEngine {
+    gait: GaitType,
+    pending_gait: Option<GaitType>,
+    phase: f32,
+    active: bool,
+    legs: [LegState; 6],
+    /// Ramped version of the commanded half stride
+    direction: Vector2<f32>,
+    /// Ramped version of the commanded rotation per stance
+    rotation: f32,
+}
+
+impl GaitEngine {
+    pub fn new(gait: GaitType) -> Self {
+        let leg = LegState {
+            position: Point3::origin(),
+            swing: None,
+            in_swing_window: false,
+            settled: true,
+        };
+        Self {
+            gait,
+            pending_gait: None,
+            phase: 0.0,
+            active: false,
+            legs: [leg; 6],
+            direction: Vector2::zeros(),
+            rotation: 0.0,
+        }
+    }
+
+    /// Currently executing gait
+    pub fn gait(&self) -> GaitType {
+        self.gait
+    }
+
+    /// Gait that will be executing once any pending switch is done
+    pub fn requested_gait(&self) -> GaitType {
+        self.pending_gait.unwrap_or(self.gait)
+    }
+
+    /// Switch gait
+    ///
+    /// If the engine is walking it will first come to a stop, return all legs
+    /// to neutral and only then switch.
+    pub fn request_gait(&mut self, gait: GaitType) {
+        if !self.active {
+            self.gait = gait;
+            self.pending_gait = None;
+            self.phase = 0.0;
+        } else if gait == self.gait {
+            self.pending_gait = None;
+        } else {
+            self.pending_gait = Some(gait);
+        }
+    }
+
+    /// Engine is walking or returning legs to neutral
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Start walking from the given pose
+    ///
+    /// The pose doesn't have to be neutral, legs are brought back in line during the first cycle.
+    pub fn start(&mut self, pose: &LegPositions) {
+        let Some(pattern) = self.gait.pattern() else {
+            return;
+        };
+        self.active = true;
+        self.direction = Vector2::zeros();
+        self.rotation = 0.0;
+        for (index, (leg, position)) in self.legs.iter_mut().zip(pose.as_legs()).enumerate() {
+            let leg_phase = pattern.leg_phase(self.phase, index);
+            let progress = leg_phase / pattern.swing_fraction;
+            leg.position = *position;
+            leg.settled = false;
+            leg.swing = None;
+            // Legs early enough in their swing window start a shortened swing on the first tick.
+            // Legs late in it wait for the next cycle.
+            leg.in_swing_window = (MAX_LATE_SWING_START..1.0).contains(&progress);
+        }
+    }
+
+    pub fn positions(&self) -> LegPositions {
+        LegPositions::from_legs(self.legs.each_ref().map(|leg| &leg.position))
+    }
+
+    /// Advance the gait by `dt` seconds
+    ///
+    /// `neutral` is the stance the robot would stand in if not walking.
+    /// It may change between ticks.
+    pub fn tick(&mut self, dt: f32, neutral: &LegPositions, command: &MoveCommand) -> LegPositions {
+        let Some(pattern) = self.gait.pattern() else {
+            self.active = false;
+            return self.positions();
+        };
+        if !self.active {
+            return self.positions();
+        }
+        let dt = dt.clamp(0.0, MAX_TICK_SECONDS);
+        let swing_fraction = pattern.swing_fraction;
+        let swing_time = command.step_time().as_secs_f32().max(MIN_SWING_SECONDS);
+        let cycle_time = swing_time / swing_fraction;
+        let stance_time = cycle_time - swing_time;
+
+        // stop before switching gaits
+        let stopping = self.pending_gait.is_some() || !command.should_move();
+        let (target_direction, target_rotation) = if stopping {
+            (Vector2::zeros(), 0.0)
+        } else {
+            (command.direction(), command.rotation())
+        };
+
+        // Speed up over a full cycle.
+        // A leg that starts its stance at neutral right as walking starts would otherwise
+        // travel a full stride behind neutral instead of half of one.
+        let direction_rate = if target_direction.norm() >= self.direction.norm() {
+            target_direction.norm().max(DIRECTION_ACCELERATION_FLOOR)
+        } else {
+            DIRECTION_DECELERATION
+        } * dt
+            / cycle_time;
+        self.direction = move_vector_towards(self.direction, target_direction, direction_rate);
+        let rotation_rate = if target_rotation.abs() >= self.rotation.abs() {
+            target_rotation.abs().max(ROTATION_ACCELERATION_FLOOR)
+        } else {
+            ROTATION_DECELERATION
+        } * dt
+            / cycle_time;
+        self.rotation = move_scalar_towards(self.rotation, target_rotation, rotation_rate);
+
+        let moving =
+            self.direction.norm() > STOPPED_EPSILON || self.rotation.abs() > STOPPED_EPSILON;
+
+        // body velocity that carries a foot from touchdown to lift off over one stance
+        let velocity = self.direction * 2.0 / stance_time;
+        let yaw_rate = self.rotation / stance_time;
+        // grounded feet move opposite to the body
+        let body_rotation = Rotation2::new(-yaw_rate * dt);
+        let body_translation = velocity * dt;
+        let touchdown_rotation = Rotation2::new(self.rotation / 2.0);
+        let half_stride = self.direction;
+
+        self.phase = (self.phase + dt / cycle_time).rem_euclid(1.0);
+
+        for (index, (leg, neutral)) in self.legs.iter_mut().zip(neutral.as_legs()).enumerate() {
+            let leg_phase = pattern.leg_phase(self.phase, index);
+            let in_swing_window = leg_phase < swing_fraction;
+            let entered_window = in_swing_window && !leg.in_swing_window;
+            leg.in_swing_window = in_swing_window;
+
+            let touchdown_xy = touchdown_rotation * neutral.xy().coords + half_stride;
+            let touchdown = Point3::new(touchdown_xy.x, touchdown_xy.y, neutral.z);
+
+            if moving {
+                leg.settled = false;
+            } else if leg.swing.is_none()
+                && horizontal_distance(&leg.position, neutral) < SETTLE_DISTANCE
+            {
+                leg.settled = true;
+            }
+
+            // settled legs stay put
+            if entered_window && leg.swing.is_none() && !leg.settled {
+                let lift =
+                    moving || horizontal_distance(&leg.position, &touchdown) > SETTLE_DISTANCE;
+                leg.swing = Some(Swing {
+                    lift_off: leg.position,
+                    // normally just one tick into the window
+                    start_progress: leg_phase / swing_fraction,
+                    lift,
+                });
+            }
+
+            match leg.swing {
+                Some(swing) if in_swing_window => {
+                    let window_progress = leg_phase / swing_fraction;
+                    let progress = ((window_progress - swing.start_progress)
+                        / (1.0 - swing.start_progress))
+                        .clamp(0.0, 1.0);
+                    leg.position = swing_position(
+                        &swing,
+                        &touchdown,
+                        progress,
+                        command.step_height(),
+                        command.aggressive_leg_lift(),
+                    );
+                }
+                Some(_) => {
+                    // touchdown
+                    leg.position = touchdown;
+                    leg.swing = None;
+                    if !moving {
+                        leg.settled = true;
+                    }
+                }
+                None => {
+                    let moved = body_rotation * (leg.position.xy().coords - body_translation);
+                    let mut offset = moved - neutral.xy().coords;
+                    if offset.norm() > MAX_FOOT_EXCURSION {
+                        offset = offset.normalize() * MAX_FOOT_EXCURSION;
+                    }
+                    let xy = neutral.xy().coords + offset;
+                    leg.position = Point3::new(xy.x, xy.y, neutral.z);
+                }
+            }
+        }
+
+        if !moving
+            && self
+                .legs
+                .iter()
+                .all(|leg| leg.settled && leg.swing.is_none())
+        {
+            self.active = false;
+            if let Some(gait) = self.pending_gait.take() {
+                self.gait = gait;
+                self.phase = 0.0;
+            }
+        }
+
+        self.positions()
+    }
+}
+
+fn swing_position(
+    swing: &Swing,
+    touchdown: &Point3<f32>,
+    progress: f32,
+    step_height: f32,
+    aggressive_leg_lift: bool,
+) -> Point3<f32> {
+    let progress = progress.clamp(0.0, 1.0);
+    // ease in and out so the foot rises before it moves forward
+    let horizontal_progress = (1.0 - (progress * PI).cos()) / 2.0;
+    let xy = swing.lift_off.xy().coords
+        + (touchdown.xy().coords - swing.lift_off.xy().coords) * horizontal_progress;
+    let base_height = swing.lift_off.z + (touchdown.z - swing.lift_off.z) * progress;
+    let lift = if !swing.lift {
+        0.0
+    } else if aggressive_leg_lift {
+        // reach full height quickly and hold it
+        ((progress * PI).sin() * 2.0).min(1.0) * step_height
+    } else {
+        (progress * PI).sin() * step_height
+    };
+    Point3::new(xy.x, xy.y, base_height + lift)
+}
+
+fn horizontal_distance(a: &Point3<f32>, b: &Point3<f32>) -> f32 {
+    (a.xy() - b.xy()).norm()
+}
+
+fn move_vector_towards(current: Vector2<f32>, target: Vector2<f32>, max: f32) -> Vector2<f32> {
+    let difference = target - current;
+    let distance = difference.norm();
+    if distance <= max {
+        target
+    } else {
+        current + difference / distance * max
+    }
+}
+
+fn move_scalar_towards(current: f32, target: f32, max: f32) -> f32 {
+    current + (target - current).clamp(-max, max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::motion_controller::stance::relaxed_stance;
+    use approx::assert_relative_eq;
+    use std::time::Duration;
+
+    const DT: f32 = 0.02;
+    const STEP_TIME: Duration = Duration::from_millis(400);
+
+    fn walk_command(x: f32, y: f32, rotation_deg: f32) -> MoveCommand {
+        MoveCommand::with_optional_fields(
+            Vector2::new(x, y),
+            rotation_deg.to_radians(),
+            STEP_TIME,
+            0.03,
+            false,
+        )
+    }
+
+    fn cycle_ticks(gait: GaitType) -> usize {
+        let pattern = gait.pattern().unwrap();
+        (STEP_TIME.as_secs_f32() / pattern.swing_fraction() / DT).ceil() as usize
+    }
+
+    fn new_gaits() -> impl Iterator<Item = GaitType> {
+        GaitType::ALL.into_iter().filter(|gait| !gait.is_classic())
+    }
+
+    fn grounded(engine: &GaitEngine) -> Vec<Point3<f32>> {
+        engine
+            .legs
+            .iter()
+            .filter(|leg| leg.swing.as_ref().map(|swing| !swing.lift).unwrap_or(true))
+            .map(|leg| leg.position)
+            .collect()
+    }
+
+    /// Distance from origin to the edge of the support polygon.
+    /// Negative if origin is outside of it.
+    fn stability_margin(feet: &[Point3<f32>]) -> f32 {
+        let points: Vec<Vector2<f32>> = feet.iter().map(|foot| foot.xy().coords).collect();
+        let hull = convex_hull(&points);
+        if hull.len() < 3 {
+            return f32::NEG_INFINITY;
+        }
+        let mut margin = f32::INFINITY;
+        for i in 0..hull.len() {
+            let a = hull[i];
+            let b = hull[(i + 1) % hull.len()];
+            let edge = b - a;
+            // hull is counter clockwise so inside is to the left
+            let signed_distance = edge.perp(&(-a)) / edge.norm();
+            margin = margin.min(signed_distance);
+        }
+        margin
+    }
+
+    fn convex_hull(points: &[Vector2<f32>]) -> Vec<Vector2<f32>> {
+        let mut points = points.to_vec();
+        points.sort_by(|a, b| {
+            a.x.partial_cmp(&b.x)
+                .unwrap()
+                .then(a.y.partial_cmp(&b.y).unwrap())
+        });
+        let mut hull: Vec<Vector2<f32>> = Vec::new();
+        for pass in 0..2 {
+            let start = hull.len();
+            for point in &points {
+                while hull.len() >= start + 2 {
+                    let a = hull[hull.len() - 2];
+                    let b = hull[hull.len() - 1];
+                    if (b - a).perp(&(point - a)) <= 0.0 {
+                        hull.pop();
+                    } else {
+                        break;
+                    }
+                }
+                hull.push(*point);
+            }
+            hull.pop();
+            if pass == 0 {
+                points.reverse();
+            }
+        }
+        hull
+    }
+
+    #[test]
+    fn classic_tripod_has_no_pattern() {
+        assert!(GaitType::ClassicTripod.pattern().is_none());
+        for gait in new_gaits() {
+            assert!(gait.pattern().is_some());
+        }
+    }
+
+    #[test]
+    fn gait_cycling_visits_all_gaits() {
+        let mut gait = GaitType::ClassicTripod;
+        for expected in GaitType::ALL.iter().skip(1) {
+            gait = gait.next();
+            assert_eq!(gait, *expected);
+        }
+        assert_eq!(gait.next(), GaitType::ClassicTripod);
+    }
+
+    #[test]
+    fn engine_without_command_stays_idle() {
+        let mut engine = GaitEngine::new(GaitType::Ripple);
+        assert!(!engine.is_active());
+        let neutral = relaxed_stance();
+        engine.start(neutral);
+        let pose = engine.tick(DT, neutral, &MoveCommand::default());
+        assert!(!engine.is_active());
+        assert_eq!(&pose, neutral);
+    }
+
+    #[test]
+    fn grounded_feet_never_slip() {
+        let neutral = relaxed_stance();
+        for gait in new_gaits() {
+            for command in [
+                walk_command(0.025, 0.0, 0.0),
+                walk_command(0.0, 0.02, 0.0),
+                walk_command(0.0, 0.0, 15.0),
+                walk_command(0.02, 0.015, 12.0),
+            ] {
+                let mut engine = GaitEngine::new(gait);
+                engine.start(neutral);
+                let mut previous = engine.positions();
+                let mut previous_grounded: Vec<bool> =
+                    engine.legs.iter().map(|leg| leg.swing.is_none()).collect();
+                for _ in 0..cycle_ticks(gait) * 4 {
+                    let pose = engine.tick(DT, neutral, &command);
+                    let grounded: Vec<bool> =
+                        engine.legs.iter().map(|leg| leg.swing.is_none()).collect();
+                    let now = pose.as_legs();
+                    let before = previous.as_legs();
+                    for a in 0..6 {
+                        for b in (a + 1)..6 {
+                            if grounded[a]
+                                && grounded[b]
+                                && previous_grounded[a]
+                                && previous_grounded[b]
+                            {
+                                assert_relative_eq!(
+                                    horizontal_distance(now[a], now[b]),
+                                    horizontal_distance(before[a], before[b]),
+                                    epsilon = 1e-5
+                                );
+                            }
+                        }
+                    }
+                    previous = pose;
+                    previous_grounded = grounded;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn statically_stable_while_walking() {
+        let neutral = relaxed_stance();
+        for gait in new_gaits() {
+            for command in [
+                walk_command(0.03, 0.0, 0.0),
+                walk_command(0.0, 0.03, 0.0),
+                walk_command(0.02, 0.02, 15.0),
+            ] {
+                let mut engine = GaitEngine::new(gait);
+                engine.start(neutral);
+                for _ in 0..cycle_ticks(gait) * 4 {
+                    engine.tick(DT, neutral, &command);
+                    let feet = grounded(&engine);
+                    assert!(
+                        feet.len() >= 3,
+                        "{gait:?} has only {} feet down",
+                        feet.len()
+                    );
+                    let margin = stability_margin(&feet);
+                    assert!(
+                        margin > 0.02,
+                        "{gait:?} stability margin {margin} with command {command:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn expected_number_of_legs_in_the_air() {
+        let neutral = relaxed_stance();
+        let expected = [
+            (GaitType::Tripod, 3),
+            (GaitType::StaggeredTripod, 3),
+            (GaitType::Tetrapod, 2),
+            (GaitType::Ripple, 2),
+            (GaitType::Wave, 1),
+        ];
+        for (gait, max_lifted) in expected {
+            let mut engine = GaitEngine::new(gait);
+            engine.start(neutral);
+            let mut seen_max = 0;
+            for _ in 0..cycle_ticks(gait) * 4 {
+                engine.tick(DT, neutral, &walk_command(0.025, 0.0, 0.0));
+                let lifted = 6 - grounded(&engine).len();
+                seen_max = seen_max.max(lifted);
+            }
+            assert_eq!(seen_max, max_lifted, "{gait:?}");
+        }
+    }
+
+    #[test]
+    fn feet_stay_within_stride() {
+        let neutral = relaxed_stance();
+        let half_stride = 0.03;
+        for gait in new_gaits() {
+            let mut engine = GaitEngine::new(gait);
+            engine.start(neutral);
+            for tick in 0..cycle_ticks(gait) * 6 {
+                let pose = engine.tick(DT, neutral, &walk_command(half_stride, 0.0, 0.0));
+                // feet can overshoot a little while speeding up
+                let limit = if tick < cycle_ticks(gait) * 2 {
+                    half_stride * 1.25
+                } else {
+                    half_stride + 0.001
+                };
+                for (foot, neutral_foot) in pose.as_legs().iter().zip(neutral.as_legs()) {
+                    let excursion = horizontal_distance(foot, neutral_foot);
+                    assert!(
+                        excursion < limit,
+                        "{gait:?} foot {excursion} from neutral on tick {tick}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn walks_at_expected_speed() {
+        let neutral = relaxed_stance();
+        let half_stride = 0.025;
+        for gait in new_gaits() {
+            let pattern = gait.pattern().unwrap();
+            let swing_time = STEP_TIME.as_secs_f32();
+            let stance_time = swing_time / pattern.swing_fraction() - swing_time;
+            let expected_speed = 2.0 * half_stride / stance_time;
+
+            let mut engine = GaitEngine::new(gait);
+            engine.start(neutral);
+            // let the speed ramp up, measure away from the tripod switch over
+            for _ in 0..cycle_ticks(gait) * 2 + 5 {
+                engine.tick(DT, neutral, &walk_command(half_stride, 0.0, 0.0));
+            }
+            let before = engine.legs;
+            engine.tick(DT, neutral, &walk_command(half_stride, 0.0, 0.0));
+            let (before, after) = before
+                .iter()
+                .zip(engine.legs.iter())
+                .find(|(before, after)| before.swing.is_none() && after.swing.is_none())
+                .unwrap_or_else(|| panic!("{gait:?} has no grounded legs"));
+            let speed = (before.position.x - after.position.x) / DT;
+            assert_relative_eq!(speed, expected_speed, max_relative = 0.01);
+        }
+    }
+
+    #[test]
+    fn stops_back_in_neutral() {
+        let neutral = relaxed_stance();
+        for gait in new_gaits() {
+            let mut engine = GaitEngine::new(gait);
+            engine.start(neutral);
+            for _ in 0..cycle_ticks(gait) * 3 {
+                engine.tick(DT, neutral, &walk_command(0.02, 0.01, 10.0));
+            }
+            assert!(engine.is_active());
+            let mut ticks = 0;
+            while engine.is_active() {
+                engine.tick(DT, neutral, &MoveCommand::default());
+                ticks += 1;
+                assert!(ticks < cycle_ticks(gait) * 5, "{gait:?} never stopped");
+            }
+            let pose = engine.positions();
+            for (foot, neutral_foot) in pose.as_legs().iter().zip(neutral.as_legs()) {
+                assert_relative_eq!(**foot, *neutral_foot, epsilon = SETTLE_DISTANCE);
+            }
+        }
+    }
+
+    #[test]
+    fn starts_from_mid_stride_pose() {
+        let neutral = relaxed_stance();
+        // left over from a classic tripod step
+        let start = neutral
+            .transform(
+                nalgebra::Vector3::new(0.02, 0.0, 0.0),
+                nalgebra::UnitQuaternion::identity(),
+            )
+            .merge_with(neutral, crate::hexapod::LegFlags::RLR_TRIPOD);
+        let mut engine = GaitEngine::new(GaitType::Ripple);
+        engine.start(&start);
+        let mut ticks = 0;
+        while engine.is_active() {
+            engine.tick(DT, neutral, &MoveCommand::default());
+            ticks += 1;
+            assert!(ticks < cycle_ticks(GaitType::Ripple) * 3, "never settled");
+        }
+        for (foot, neutral_foot) in engine.positions().as_legs().iter().zip(neutral.as_legs()) {
+            assert_relative_eq!(**foot, *neutral_foot, epsilon = SETTLE_DISTANCE);
+        }
+    }
+
+    #[test]
+    fn gait_switch_waits_for_stop() {
+        let neutral = relaxed_stance();
+        let command = walk_command(0.02, 0.0, 0.0);
+        let mut engine = GaitEngine::new(GaitType::Tripod);
+        engine.start(neutral);
+        for _ in 0..cycle_ticks(GaitType::Tripod) * 2 {
+            engine.tick(DT, neutral, &command);
+        }
+        engine.request_gait(GaitType::Wave);
+        assert_eq!(engine.gait(), GaitType::Tripod);
+        assert_eq!(engine.requested_gait(), GaitType::Wave);
+        let mut ticks = 0;
+        while engine.is_active() {
+            engine.tick(DT, neutral, &command);
+            ticks += 1;
+            assert!(ticks < 500, "never switched");
+        }
+        assert_eq!(engine.gait(), GaitType::Wave);
+        // resumes walking with the new gait
+        engine.start(&engine.positions());
+        engine.tick(DT, neutral, &command);
+        assert!(engine.is_active());
+    }
+
+    #[test]
+    fn idle_gait_switch_is_immediate() {
+        let mut engine = GaitEngine::new(GaitType::Tripod);
+        engine.request_gait(GaitType::ClassicTripod);
+        assert_eq!(engine.gait(), GaitType::ClassicTripod);
+    }
+
+    #[test]
+    fn swing_lifts_and_lands() {
+        let swing = Swing {
+            lift_off: Point3::new(0.0, 0.0, -0.1),
+            start_progress: 0.0,
+            lift: true,
+        };
+        let touchdown = Point3::new(0.05, 0.0, -0.1);
+        let start = swing_position(&swing, &touchdown, 0.0, 0.03, false);
+        let middle = swing_position(&swing, &touchdown, 0.5, 0.03, false);
+        let end = swing_position(&swing, &touchdown, 1.0, 0.03, false);
+        assert_relative_eq!(start, swing.lift_off, epsilon = 1e-6);
+        assert_relative_eq!(middle, Point3::new(0.025, 0.0, -0.07), epsilon = 1e-6);
+        assert_relative_eq!(end, touchdown, epsilon = 1e-6);
+    }
+
+    /// Prints a comparison of all gaits. Run with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn print_gait_comparison() {
+        let neutral = relaxed_stance();
+        let half_stride = 0.025;
+        println!("| gait | duty factor | cycle (s) | speed (cm/s) | min legs down | min stability margin (mm) |");
+        println!("|---|---|---|---|---|---|");
+        for gait in new_gaits() {
+            let pattern = gait.pattern().unwrap();
+            let swing_time = STEP_TIME.as_secs_f32();
+            let cycle = swing_time / pattern.swing_fraction();
+            let speed = 2.0 * half_stride / (cycle - swing_time);
+            let mut engine = GaitEngine::new(gait);
+            engine.start(neutral);
+            let mut min_down = 6;
+            let mut min_margin = f32::INFINITY;
+            for tick in 0..cycle_ticks(gait) * 6 {
+                engine.tick(DT, neutral, &walk_command(half_stride, 0.0, 0.0));
+                if tick > cycle_ticks(gait) * 2 {
+                    let feet = grounded(&engine);
+                    min_down = min_down.min(feet.len());
+                    min_margin = min_margin.min(stability_margin(&feet));
+                }
+            }
+            println!(
+                "| {} | {:.2} | {:.2} | {:.1} | {} | {:.0} |",
+                gait.display_name(),
+                pattern.duty_factor(),
+                cycle,
+                speed * 100.0,
+                min_down,
+                min_margin * 1000.0
+            );
+        }
+    }
+}
