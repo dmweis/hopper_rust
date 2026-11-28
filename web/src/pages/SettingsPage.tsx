@@ -1,6 +1,7 @@
 import { Section, Segmented, Slider, Toggle } from "../components/controls";
 import { hello, send, status } from "../connection";
 import type { GaitEngine, WalkingConfig } from "../protocol";
+import { AdvancedSettings } from "./AdvancedSettings";
 
 const ENGINES: { engine: GaitEngine; label: string }[] = [
   { engine: "original", label: "Original" },
@@ -88,6 +89,8 @@ export function SettingsPage() {
         <Slider label="Motor speed" value={control.motor_speed} range={limits.motor_speed} format={String}
           onCommit={(value) => send({ type: "motor_speed", value })} />
       </Section>
+
+      <AdvancedSettings walking={walking} info={info} />
 
       <button
         type="button"

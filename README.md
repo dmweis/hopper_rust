@@ -164,6 +164,53 @@ Settings on the walking config topic, in addition to the ones above:
 | `swing_scale` | 0.5 to 1.0 | phase based gaits only: scales how much of the cycle each leg spends in the air |
 | `vertical_lift` | 0.0 to 0.3 | phase based gaits only: portion of each swing end where the foot only moves vertically |
 
+Advanced settings. Their defaults are the values Hopper was tuned with, values outside the range are clamped on the robot.
+Balance settings apply right away, swing settings when the robot starts walking.
+
+| key | default | values | what it does |
+|---|---|---|---|
+| `lift_boost` | 1.0 | 1.0 to 3.0 | phase based gaits only: how quickly a swinging foot reaches full height. The height follows `min(1, lift_boost * sin(pi * progress)) * step_height`. Aggressive leg lift raises it to at least 2.0 |
+| `max_balance_shift_m` | 0.025 | 0.0 to 0.035 | phase based gaits only: furthest balance may shift the body. More shift brings feet closer to the IK reach limit |
+| `balance_shift_speed_mps` | 0.15 | 0.05 to 0.3 | phase based gaits only: how fast balance shifts the body in m/s |
+| `balance_lookahead` | 0.25 | 0.0 to 0.5 | phase based gaits only: how far ahead balance plans, as a portion of the cycle. Never more than 0.9 of the swing time |
+| `max_balance_lookahead_s` | 0.3 | 0.1 to 0.5 | phase based gaits only: longest balance look ahead in seconds |
+| `balance_shift_penalty` | 0.05 | 0.0 to 0.2 | phase based gaits only: preference for not shifting the body |
+| `direction_deceleration_m` | 0.1 | 0.02 to 0.2 | phase based gaits only: how quickly walking slows down, in meters of half stride per cycle |
+| `rotation_deceleration_deg` | 60 | 10 to 120 | phase based gaits only: how quickly turning slows down, in degrees per cycle |
+| `phoenix_balance_center_height_m` | 0.15 | 0.05 to 0.3 | Phoenix style gaits only: height of the virtual center balance angles are measured around. Phoenix's value, Hopper's body is about 0.10 m off the ground |
+| `phoenix_home_position_limit_m` | 0.002 | 0.001 to 0.005 | Phoenix style gaits only: legs closer than this to neutral count as home, which decides when walking stops. Applied when the robot starts walking. Feet left off neutral slide there after the stop |
+| `phoenix_home_rotation_limit_deg` | 2 | 1 to 5 | Phoenix style gaits only: rotation part of the home limit |
+| `phoenix_balance_delay` | `false` | `true`/`false` | Phoenix style gaits only: Phoenix's `BALANCE_DELAY`, each gait step lasts 100 ms longer while balance is on |
+| `non_walk_step_height_m` | 0.03 | 0.01 to 0.05 | step height when standing up and sitting down |
+| `body_translation_step_m` | 0.004 | 0.001 to 0.008 | how far the body moves towards a new pose per 20 ms tick |
+| `body_rotation_step_deg` | 1 | 0.25 to 3 | how far the body turns towards a new pose per 20 ms tick |
+
+### Phoenix gait tables
+
+`phoenix_gait_tables` replaces the gait tables of the Phoenix style gaits, by gait name.
+Gaits left out keep their table. An edited table is used the next time the robot starts walking.
+Send the original table to go back to it, the web interface has a button for that.
+
+```yaml
+phoenix_gait_tables:
+  phoenix_ripple12:
+    steps_in_gait: 12
+    nr_lifted_positions: 3
+    front_down_position: 2
+    lift_div_factor: 2
+    tl_div_factor: 8
+    half_lift_height: 3
+    leg_numbers: { left_front: 9, right_front: 3, left_middle: 5, right_middle: 11, left_rear: 1, right_rear: 7 }
+```
+
+The fields are Phoenix's `StepsInGait`, `NrLiftedPos`, `FrontDownPos`, `LiftDivFactor`, `TLDivFactor`, `HalfLiftHeigth` and `GaitLegNr`.
+The robot rejects a table, logs why and keeps the old one unless:
+
+* leg numbers are 1 to `steps_in_gait`, `tl_div_factor` is at least 1 and less than `steps_in_gait`
+  and `nr_lifted_positions` is 1, 2, 3 or 5
+* in simulation every leg touches down once per cycle and covers exactly one stride while on the ground,
+  at least three feet are down at all times and the robot comes to a stop
+
 Steam Controller buttons:
 
 | button | action |

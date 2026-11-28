@@ -124,7 +124,7 @@ async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Resul
     )
     .await?;
 
-    let result = loop {
+    let result = 'connection: loop {
         tokio::select! {
             message = socket.recv() => {
                 let text = match message {
@@ -134,7 +134,16 @@ async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Resul
                     Some(Err(error)) => break Err(error.into()),
                 };
                 match serde_json::from_str::<ClientMessage>(&text) {
-                    Ok(message) => {
+                    Ok(mut message) => {
+                        if let ClientMessage::WalkingConfig(config) = &mut message {
+                            for error in config.take_invalid_gait_tables() {
+                                warn!(%error, "Web remote sent an invalid gait table");
+                                let message = ServerMessage::Error { message: error };
+                                if let Err(error) = send(&mut socket, &message).await {
+                                    break 'connection Err(error);
+                                }
+                            }
+                        }
                         match message {
                             ClientMessage::Drive { .. } | ClientMessage::Pose { .. } => driving = true,
                             ClientMessage::Stop => driving = false,

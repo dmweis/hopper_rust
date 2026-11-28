@@ -462,6 +462,113 @@ input[type="range"] {
   margin: 0;
 }
 
+/* Advanced settings */
+
+.advanced summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+}
+
+.advanced summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced summary::after {
+  content: "Show";
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.advanced[open] summary::after {
+  content: "Hide";
+}
+
+.advanced {
+  display: block;
+}
+
+.advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.advanced h3 {
+  margin: 10px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 15px;
+}
+
+.table-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.table-fields,
+.table-legs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.number-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+}
+
+.number-field small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.number-field input {
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.number-field.changed input {
+  border-color: var(--accent);
+}
+
+.table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.table-actions button:disabled {
+  opacity: 0.45;
+}
+
+button.primary {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+.error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #3b1a1c;
+  color: #ff9592;
+  font-size: 14px;
+}
+
 button.reset {
   margin: 8px 0 16px;
   min-height: 52px;

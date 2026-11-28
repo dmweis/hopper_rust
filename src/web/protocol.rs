@@ -2,10 +2,12 @@
 //!
 //! Keep in sync with `web/src/protocol.ts`.
 
-use crate::motion_controller::gait::GaitType;
+use crate::motion_controller::gait::{GaitConfig, GaitType, Limit};
+use crate::motion_controller::phoenix::{PhoenixGaitTable, PhoenixGaitTables};
 use crate::motion_controller::{BodyState, DanceMove, LiftedLeg, MotionStatus};
 use crate::zenoh_remotes::remote_controller::WalkingConfigMsg;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Sent by the browser
 #[derive(Debug, Clone, Deserialize)]
@@ -101,6 +103,8 @@ pub struct Hello {
     pub face_colors: Vec<&'static str>,
     pub face_animations: Vec<&'static str>,
     pub limits: Limits,
+    /// Phoenix's own gait tables, for resetting edited ones
+    pub phoenix_default_tables: BTreeMap<GaitType, PhoenixGaitTable>,
     /// How often the browser should repeat drive and pose messages
     pub drive_repeat_ms: u64,
 }
@@ -138,6 +142,11 @@ impl Range {
         Self { min, max, step }
     }
 
+    /// Same range the robot clamps the setting to
+    const fn from_limit(limit: Limit, step: f32) -> Self {
+        Self::new(limit.min, limit.max, step)
+    }
+
     /// `None` for values that aren't finite
     pub fn clamp(&self, value: f32) -> Option<f32> {
         value.is_finite().then(|| value.clamp(self.min, self.max))
@@ -154,9 +163,23 @@ pub struct Limits {
     pub balance_strength: Range,
     pub swing_scale: Range,
     pub vertical_lift: Range,
+    pub lift_boost: Range,
     pub height_offset_m: Range,
     pub compliance_slope: Range,
     pub motor_speed: Range,
+    pub max_balance_shift_m: Range,
+    pub balance_shift_speed_mps: Range,
+    pub balance_lookahead: Range,
+    pub max_balance_lookahead_s: Range,
+    pub balance_shift_penalty: Range,
+    pub direction_deceleration_m: Range,
+    pub rotation_deceleration_deg: Range,
+    pub phoenix_balance_center_height_m: Range,
+    pub phoenix_home_position_limit_m: Range,
+    pub phoenix_home_rotation_limit_deg: Range,
+    pub non_walk_step_height_m: Range,
+    pub body_translation_step_m: Range,
+    pub body_rotation_step_deg: Range,
 }
 
 pub const LIMITS: Limits = Limits {
@@ -167,10 +190,36 @@ pub const LIMITS: Limits = Limits {
     balance_strength: Range::new(0.0, 1.0, 0.05),
     swing_scale: Range::new(0.5, 1.0, 0.05),
     vertical_lift: Range::new(0.0, 0.3, 0.01),
+    lift_boost: Range::from_limit(GaitConfig::LIFT_BOOST_LIMIT, 0.1),
     // same as the D-pad on the Steam Controller
     height_offset_m: Range::new(-0.03, 0.05, 0.005),
     compliance_slope: Range::new(2.0, 254.0, 1.0),
     motor_speed: Range::new(1.0, 1023.0, 1.0),
+    max_balance_shift_m: Range::from_limit(GaitConfig::MAX_BALANCE_SHIFT_LIMIT, 0.001),
+    balance_shift_speed_mps: Range::from_limit(GaitConfig::BALANCE_SHIFT_SPEED_LIMIT, 0.01),
+    balance_lookahead: Range::from_limit(GaitConfig::BALANCE_LOOKAHEAD_LIMIT, 0.01),
+    max_balance_lookahead_s: Range::from_limit(
+        GaitConfig::MAX_BALANCE_LOOKAHEAD_SECONDS_LIMIT,
+        0.01,
+    ),
+    balance_shift_penalty: Range::from_limit(GaitConfig::BALANCE_SHIFT_PENALTY_LIMIT, 0.01),
+    direction_deceleration_m: Range::from_limit(GaitConfig::DIRECTION_DECELERATION_LIMIT, 0.005),
+    rotation_deceleration_deg: Range::from_limit(GaitConfig::ROTATION_DECELERATION_DEG_LIMIT, 5.0),
+    phoenix_balance_center_height_m: Range::from_limit(
+        GaitConfig::PHOENIX_BALANCE_CENTER_HEIGHT_LIMIT,
+        0.005,
+    ),
+    phoenix_home_position_limit_m: Range::from_limit(
+        GaitConfig::PHOENIX_HOME_POSITION_LIMIT_LIMIT,
+        0.0005,
+    ),
+    phoenix_home_rotation_limit_deg: Range::from_limit(
+        GaitConfig::PHOENIX_HOME_ROTATION_LIMIT_DEG_LIMIT,
+        0.5,
+    ),
+    non_walk_step_height_m: Range::from_limit(GaitConfig::NON_WALK_STEP_HEIGHT_LIMIT, 0.001),
+    body_translation_step_m: Range::from_limit(GaitConfig::BODY_TRANSLATION_STEP_LIMIT, 0.0005),
+    body_rotation_step_deg: Range::from_limit(GaitConfig::BODY_ROTATION_STEP_DEG_LIMIT, 0.25),
 };
 
 impl WalkingConfigMsg {
@@ -190,7 +239,71 @@ impl WalkingConfigMsg {
             balance_strength: clamp(self.balance_strength, limits.balance_strength),
             swing_scale: clamp(self.swing_scale, limits.swing_scale),
             vertical_lift: clamp(self.vertical_lift, limits.vertical_lift),
+            lift_boost: clamp(self.lift_boost, limits.lift_boost),
+            max_balance_shift_m: clamp(self.max_balance_shift_m, limits.max_balance_shift_m),
+            balance_shift_speed_mps: clamp(
+                self.balance_shift_speed_mps,
+                limits.balance_shift_speed_mps,
+            ),
+            balance_lookahead: clamp(self.balance_lookahead, limits.balance_lookahead),
+            max_balance_lookahead_s: clamp(
+                self.max_balance_lookahead_s,
+                limits.max_balance_lookahead_s,
+            ),
+            balance_shift_penalty: clamp(self.balance_shift_penalty, limits.balance_shift_penalty),
+            direction_deceleration_m: clamp(
+                self.direction_deceleration_m,
+                limits.direction_deceleration_m,
+            ),
+            rotation_deceleration_deg: clamp(
+                self.rotation_deceleration_deg,
+                limits.rotation_deceleration_deg,
+            ),
+            phoenix_balance_center_height_m: clamp(
+                self.phoenix_balance_center_height_m,
+                limits.phoenix_balance_center_height_m,
+            ),
+            phoenix_home_position_limit_m: clamp(
+                self.phoenix_home_position_limit_m,
+                limits.phoenix_home_position_limit_m,
+            ),
+            phoenix_home_rotation_limit_deg: clamp(
+                self.phoenix_home_rotation_limit_deg,
+                limits.phoenix_home_rotation_limit_deg,
+            ),
+            phoenix_balance_delay: self.phoenix_balance_delay,
+            phoenix_gait_tables: self.phoenix_gait_tables,
+            non_walk_step_height_m: clamp(
+                self.non_walk_step_height_m,
+                limits.non_walk_step_height_m,
+            ),
+            body_translation_step_m: clamp(
+                self.body_translation_step_m,
+                limits.body_translation_step_m,
+            ),
+            body_rotation_step_deg: clamp(
+                self.body_rotation_step_deg,
+                limits.body_rotation_step_deg,
+            ),
         }
+    }
+}
+
+impl WalkingConfigMsg {
+    /// Drop gait tables that the robot would reject, so the browser can be told why
+    pub fn take_invalid_gait_tables(&mut self) -> Vec<String> {
+        let Some(tables) = self.phoenix_gait_tables.as_mut() else {
+            return vec![];
+        };
+        let mut errors = vec![];
+        tables.retain(|gait, table| match PhoenixGaitTables::check(*gait, table) {
+            Ok(()) => true,
+            Err(error) => {
+                errors.push(error);
+                false
+            }
+        });
+        errors
     }
 }
 
@@ -300,6 +413,7 @@ pub fn hello() -> Hello {
             "off",
         ],
         limits: LIMITS,
+        phoenix_default_tables: PhoenixGaitTables::default().to_map(),
         drive_repeat_ms: DRIVE_TIMEOUT_MS / 5,
     }
 }
@@ -339,6 +453,55 @@ mod tests {
             let message: ClientMessage = serde_json::from_value(json).unwrap();
             assert!(matches!(message, ClientMessage::Dance { .. }));
         }
+    }
+
+    #[test]
+    fn hello_has_phoenix_default_tables() {
+        let tables = hello().phoenix_default_tables;
+        assert_eq!(tables.len(), 6);
+        for (gait, table) in tables {
+            assert!(gait.is_phoenix());
+            assert_eq!(table.validate(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn invalid_gait_tables_are_taken_out_with_a_reason() {
+        let json = serde_json::json!({
+            "type": "walking_config",
+            "phoenix_gait_tables": {
+                "phoenix_ripple12": PhoenixGaitTables::default().phoenix_ripple12,
+                "phoenix_wave24": {
+                    "steps_in_gait": 24,
+                    "nr_lifted_positions": 3,
+                    "front_down_position": 2,
+                    "lift_div_factor": 2,
+                    "tl_div_factor": 0,
+                    "half_lift_height": 3,
+                    "leg_numbers": {
+                        "left_front": 9, "right_front": 21, "left_middle": 5,
+                        "right_middle": 17, "left_rear": 1, "right_rear": 13
+                    }
+                },
+                "ripple": PhoenixGaitTables::default().phoenix_ripple12,
+            }
+        });
+        let ClientMessage::WalkingConfig(mut config) = serde_json::from_value(json).unwrap() else {
+            panic!("not a walking config");
+        };
+        let errors = config.take_invalid_gait_tables();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("phoenix wave 24") && error.contains("tl_div_factor")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("not a Phoenix style gait")));
+        let tables = config.phoenix_gait_tables.unwrap();
+        assert_eq!(
+            tables.keys().collect::<Vec<_>>(),
+            [&GaitType::PhoenixRipple12]
+        );
     }
 
     #[test]
