@@ -6,9 +6,8 @@ use crate::{
     error::{HopperError, HopperResult},
     ioc_container::IocContainer,
 };
-use anyhow::Context;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Cursor, sync::Arc, thread};
+use std::{collections::HashMap, fs::File, io::Cursor, sync::Arc, thread};
 use tokio::sync::{
     mpsc::{channel, Receiver, Sender},
     Mutex as TokioMutex,
@@ -39,7 +38,10 @@ fn hash_azure_tts(
     // TODO: hash the type not the json
     hasher.update(serde_json::to_string(&voice.gender).unwrap());
     let hashed = hasher.finalize();
-    let hashed = hashed.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let hashed = hashed
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     format!("{}-{}", voice.name, hashed)
 }
 
@@ -47,10 +49,29 @@ fn hash_eleven_labs_tts(text: &str, voice_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(text);
     hasher.update(voice_id);
+    hasher.update(super::eleven_labs_client::TTS_MODEL);
     hasher.update(AZURE_FORMAT_VERSION.to_be_bytes());
     let hashed = hasher.finalize();
-    let hashed = hashed.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let hashed = hashed
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     format!("eleven-{}", hashed)
+}
+
+/// Resolve a voice by exact name, by short name (premade voices are named like
+/// "Jessica - Playful, Bright, Warm") or treat it as a voice id
+fn resolve_voice_id(voice_name_to_voice_id_table: &HashMap<String, String>, voice: &str) -> String {
+    if let Some(voice_id) = voice_name_to_voice_id_table.get(voice) {
+        return voice_id.clone();
+    }
+    if let Some((_, voice_id)) = voice_name_to_voice_id_table
+        .iter()
+        .find(|(name, _)| name.split(" - ").next() == Some(voice))
+    {
+        return voice_id.clone();
+    }
+    voice.to_owned()
 }
 
 enum AudioPlayerCommand {
@@ -169,8 +190,10 @@ pub trait Playable: std::io::Read + std::io::Seek + Send + Sync {}
 impl Playable for Cursor<Vec<u8>> {}
 impl Playable for File {}
 
-/// voice Natasha
-pub const DEFAULT_ELEVEN_LABS_VOICE_NAME: &str = "Natasha";
+/// Jessica, a premade ElevenLabs voice (the free API plan can't use library voices)
+///
+/// Voice arguments accept a voice id, an exact voice name or a short name like "Jessica"
+pub const DEFAULT_ELEVEN_LABS_VOICE_NAME: &str = "cgSgspJ2msm6clMCkdW9";
 
 impl SpeechService {
     pub async fn new(
@@ -386,25 +409,22 @@ impl SpeechService {
     }
 
     pub async fn say_eleven(&self, text: &str, voice_name: &str) -> anyhow::Result<()> {
-        let voice_id = self
-            .voice_name_to_voice_id_table
-            .get(voice_name)
-            .context("Unknown voice")?
-            .clone();
+        let voice_id = self.resolve_voice_id(voice_name);
         info!("Using voice id {} for voice {}", voice_id, voice_name);
         self.say_eleven_with_voice_id(text, &voice_id).await?;
         Ok(())
+    }
+
+    /// Resolve an exact voice name, a short name or a voice id to a voice id
+    fn resolve_voice_id(&self, voice: &str) -> String {
+        resolve_voice_id(&self.voice_name_to_voice_id_table, voice)
     }
 
     pub async fn start_eleven_labs_voice_stream(
         &self,
         voice_name: &str,
     ) -> anyhow::Result<StreamingSession> {
-        let voice_id = self
-            .voice_name_to_voice_id_table
-            .get(voice_name)
-            .context("Unknown voice")?
-            .clone();
+        let voice_id = self.resolve_voice_id(voice_name);
         let (session, mut audio_sample_receiver) = self
             .eleven_labs_client
             .start_streaming_session(&voice_id)
@@ -508,5 +528,44 @@ impl SpeechService {
             .send(AudioPlayerCommand::Volume(volume))
             .await
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn voices() -> HashMap<String, String> {
+        HashMap::from([
+            (
+                "Jessica - Playful, Bright, Warm".to_owned(),
+                "cgSgspJ2msm6clMCkdW9".to_owned(),
+            ),
+            ("Natasha".to_owned(), "iTTlV0bQ5wdFRnDfhGDW".to_owned()),
+        ])
+    }
+
+    #[test]
+    fn resolves_exact_name() {
+        assert_eq!(
+            resolve_voice_id(&voices(), "Natasha"),
+            "iTTlV0bQ5wdFRnDfhGDW"
+        );
+    }
+
+    #[test]
+    fn resolves_short_name_of_premade_voice() {
+        assert_eq!(
+            resolve_voice_id(&voices(), "Jessica"),
+            "cgSgspJ2msm6clMCkdW9"
+        );
+    }
+
+    #[test]
+    fn passes_voice_id_through_even_without_voice_table() {
+        assert_eq!(
+            resolve_voice_id(&HashMap::new(), DEFAULT_ELEVEN_LABS_VOICE_NAME),
+            "cgSgspJ2msm6clMCkdW9"
+        );
     }
 }

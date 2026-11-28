@@ -9,7 +9,10 @@ use tokio::{net::TcpStream, sync::mpsc::Receiver};
 use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
 use tracing::info;
 
-const VOICE_MODEL: &str = "eleven_multilingual_v2";
+/// Model for regular (REST) text to speech
+pub const TTS_MODEL: &str = "eleven_v3";
+/// Model for the low latency websocket stream (eleven_v3 doesn't do websocket streaming)
+const STREAMING_MODEL: &str = "eleven_flash_v2_5";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TtsRequest {
@@ -173,7 +176,7 @@ impl ElevenLabsTtsClient {
             text: text.to_owned(),
             // switch to better model that is slower
             // model_id: Some(String::from("eleven_multilingual_v2")),
-            model_id: Some(VOICE_MODEL.to_owned()),
+            model_id: Some(TTS_MODEL.to_owned()),
             voice_settings: Some(VoiceSettings::default()),
         };
 
@@ -228,7 +231,7 @@ impl ElevenLabsTtsClient {
         voice_id: &str,
     ) -> Result<(StreamingSession, Receiver<Vec<u8>>)> {
         let url = format!(
-            "wss://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream-input?model_id={VOICE_MODEL}"
+            "wss://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream-input?model_id={STREAMING_MODEL}"
         );
 
         let (ws_stream, response) = connect_async(url).await.context("Failed to connect")?;
