@@ -14,7 +14,7 @@ use crate::{
     ioc_container::IocContainer,
     lidar::LidarServiceController,
     motion_controller::{
-        walking::{MoveCommand, DEFAULT_STEP_HEIGHT},
+        walking::{MoveCommand, DEFAULT_STEP_HEIGHT, FAST_STEP_TIME},
         BodyState, DanceMove, MotionControllerService,
     },
     zenoh_remotes::remote_controller::{MoveService, ScheduledCommand},
@@ -329,7 +329,7 @@ impl ChatGptFunction for MoveCommandFunction {
         move_command.time_seconds = move_command.time_seconds.clamp(0.0, 4.0);
 
         const STEP_DISTANCE_MULTIPLIER: f32 = 0.03;
-        const STEP_TIME: Duration = Duration::from_millis(400);
+        const STEP_TIME: Duration = FAST_STEP_TIME;
         let rotation_multiplier_rad = 15_f32.to_radians();
 
         let direction = Vector2::new(

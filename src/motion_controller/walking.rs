@@ -6,9 +6,14 @@ use std::f32;
 use std::time::{Duration, Instant};
 use tracing::*;
 
-pub const DEFAULT_STEP_TIME: Duration = Duration::from_millis(600);
+// Step timing used to divide by the step time twice, so a 600 ms step really
+// took 360 ms and a 400 ms step 160 ms. Defaults now match what the robot was
+// actually doing so walking feels the same.
+pub const DEFAULT_STEP_TIME: Duration = Duration::from_millis(360);
+pub const FAST_STEP_TIME: Duration = Duration::from_millis(160);
 pub const DEFAULT_STEP_HEIGHT: f32 = 0.03;
 pub const DEFAULT_STEP_DISTANCE: f32 = 0.025;
+pub const FAST_STEP_DISTANCE: f32 = 0.03;
 
 #[derive(Debug, Serialize, Deserialize, Copy, Clone, PartialEq)]
 pub struct MoveCommand {
@@ -218,8 +223,7 @@ impl Iterator for TimedStepIterator {
         if full_distance <= 0.0 {
             return None;
         }
-        let step_portion = self.start_time.elapsed().as_secs_f32() / self.period.as_secs_f32();
-        let progress = step_portion / self.period.as_secs_f32();
+        let progress = self.start_time.elapsed().as_secs_f32() / self.period.as_secs_f32();
         trace!("Step progress is {}", progress);
 
         let (positions, moved) = shift_legs(
@@ -867,6 +871,23 @@ mod tests {
                 last_written = new_pose;
             }
         }
+    }
+
+    #[test]
+    fn timed_step_takes_step_time() {
+        let start = *relaxed_stance();
+        let target = start.transform(
+            nalgebra::Vector3::new(0.02, 0.0, 0.0),
+            nalgebra::UnitQuaternion::identity(),
+        );
+        let period = Duration::from_millis(50);
+        let started = Instant::now();
+        let steps =
+            TimedStepIterator::step(start, target, period, 0.03, 0.0, Tripod::LRL, false).count();
+        let elapsed = started.elapsed();
+        assert!(steps > 0);
+        assert!(elapsed >= period, "step took {elapsed:?}");
+        assert!(elapsed < period * 2, "step took {elapsed:?}");
     }
 
     #[test]

@@ -5,7 +5,11 @@ use hopper_rust::error::HopperError;
 use hopper_rust::utilities::RateTracker;
 use hopper_rust::zenoh_remotes::topic_consts::HOPPER_CONTROL_LOOP_RATE;
 use hopper_rust::{hopper_body_config, logging, motion_controller};
-use motion_controller::{visualizer::GroundType, walking::MoveCommand};
+use motion_controller::{
+    gait::{GaitConfig, GaitType},
+    visualizer::GroundType,
+    walking::MoveCommand,
+};
 use nalgebra::Vector2;
 use std::path::Path;
 use std::{thread::sleep, time::Duration};
@@ -24,6 +28,18 @@ struct Args {
     /// type of floor to draw in visualizer
     #[arg(short, long, default_value = "ChessBoard")]
     ground: GroundType,
+    /// Walking gait. Can be cycled with the gamepad North button.
+    #[arg(long, value_enum, default_value_t = GaitType::default())]
+    gait: GaitType,
+    /// Shift the body over the grounded feet
+    #[arg(long)]
+    balance: bool,
+    /// Portion of the cycle each leg spends in the air relative to the gait. 0.5 to 1.0
+    #[arg(long, default_value_t = 1.0)]
+    swing_scale: f32,
+    /// Portion of each swing end where the foot only moves vertically. 0.0 to 0.3
+    #[arg(long, default_value_t = 0.0)]
+    vertical_lift: f32,
     /// Sets the level of verbosity
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -78,11 +94,26 @@ async fn main() -> Result<()> {
     )
     .await?;
 
+    let mut gait = args.gait;
+    motion_controller.set_gait(gait);
+    motion_controller.set_gait_config(GaitConfig {
+        balance: args.balance,
+        swing_scale: args.swing_scale,
+        vertical_lift: args.vertical_lift,
+        ..Default::default()
+    });
+
     // gamepad
     let mut gilrs = Gilrs::new().unwrap();
     loop {
         trace!("Read gamepad");
-        while gilrs.next_event().is_some() {}
+        while let Some(event) = gilrs.next_event() {
+            if let gilrs::EventType::ButtonPressed(gilrs::Button::North, _) = event.event {
+                gait = gait.next();
+                info!("Switching gait to {:?}", gait);
+                motion_controller.set_gait(gait);
+            }
+        }
         if let Some((_, gamepad)) = gilrs.gamepads().next() {
             if gamepad.is_connected() {
                 let x = gamepad.value(gilrs::Axis::LeftStickY);

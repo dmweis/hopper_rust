@@ -1,5 +1,8 @@
 mod choreographer;
 pub mod folding;
+pub mod gait;
+mod gait_selector;
+pub mod phoenix;
 pub mod stance;
 #[cfg(feature = "visualizer")]
 pub mod visualizer;
@@ -32,6 +35,8 @@ use tracing::*;
 
 use choreographer::Choreographer;
 use folding::FoldingManager;
+use gait::{GaitConfig, GaitType};
+use gait_selector::GaitSelector;
 use walking::*;
 
 pub use choreographer::DanceMove;
@@ -90,6 +95,34 @@ impl MotionController {
 
     pub fn get_command(&self) -> MoveCommand {
         self.command.move_command
+    }
+
+    /// Select walking gait
+    ///
+    /// If the robot is walking it will come to a stop before switching
+    pub fn set_gait(&mut self, gait: GaitType) {
+        if self.command.gait != gait {
+            info!("Setting gait to {:?}", gait);
+            self.command.gait = gait;
+            self.command_sender.send(self.command.clone()).unwrap();
+        }
+    }
+
+    pub fn get_gait(&self) -> GaitType {
+        self.command.gait
+    }
+
+    /// Tune the phase based gaits. See [`GaitConfig`].
+    pub fn set_gait_config(&mut self, config: GaitConfig) {
+        if self.command.gait_config != config {
+            info!(?config, "Setting gait config");
+            self.command.gait_config = config;
+            self.command_sender.send(self.command.clone()).unwrap();
+        }
+    }
+
+    pub fn get_gait_config(&self) -> GaitConfig {
+        self.command.gait_config
     }
 
     pub fn set_transformation(&mut self, translation: Vector3<f32>, rotation: UnitQuaternion<f32>) {
@@ -185,6 +218,8 @@ struct MotionControllerCommand {
     linear_translation: Vector3<f32>,
     body_rotation: UnitQuaternion<f32>,
     single_leg_mode_command: Option<SingleLegCommand>,
+    gait: GaitType,
+    gait_config: GaitConfig,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -218,6 +253,14 @@ const MAX_ROTATION_STEP: f32 = std::f32::consts::PI / 180.0;
 const NON_WALK_STEP_HEIGHT: f32 = 0.03;
 const GROUNDED_STEP_HEIGHT: f32 = -0.0;
 const VOLTAGE_READ_PERIOD: Duration = Duration::from_millis(1000);
+/// Longest the startup servo reads may take
+///
+/// Reading all 18 servos normally takes well under a second. Individual reads time out
+/// in the dynamixel driver but writes don't, so a serial port that stops accepting
+/// writes would otherwise hang startup forever.
+const STARTUP_SERVO_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const SERVO_BUS_FAILURE_SOUND: &str =
+    "premium_beat_sounds/sounds/PremiumBeat_0046_sci_fi_beep_electric_4.wav";
 const HARDWARE_ERROR_SOUND_TIMEOUT: Duration = Duration::from_secs(30);
 const ABDUCTION_SPEECH_TIMEOUT: Duration = Duration::from_secs(25);
 const ABDUCTION_SOUND: &str = "hopper_sounds/take_your_paws.wav";
@@ -247,6 +290,8 @@ struct MotionControllerLoop {
     last_hardware_error_sound_player: Instant,
     orientation_status: OrientationStatus,
     last_abduction_speech: Option<Instant>,
+    gait_engine: GaitSelector,
+    last_gait_tick: Instant,
 }
 
 impl MotionControllerLoop {
@@ -258,7 +303,11 @@ impl MotionControllerLoop {
         high_five_receiver: Receiver<HighFiveCommand>,
         orientation_status: OrientationStatus,
     ) -> HopperResult<Self> {
-        let last_written_pose = ik_controller.read_leg_positions().await?;
+        let last_written_pose = with_timeout(
+            STARTUP_SERVO_READ_TIMEOUT,
+            ik_controller.read_leg_positions(),
+        )
+        .await?;
         Ok(Self {
             ik_controller,
             command_receiver,
@@ -280,6 +329,8 @@ impl MotionControllerLoop {
             last_hardware_error_sound_player: Instant::now(),
             orientation_status,
             last_abduction_speech: None,
+            gait_engine: GaitSelector::new(GaitType::default()),
+            last_gait_tick: Instant::now(),
         })
     }
 
@@ -337,6 +388,19 @@ impl MotionControllerLoop {
                 Err(error) => {
                     error!("Control loop error {}", error);
                     match error {
+                        HopperError::ServoBusTimeout(timeout) => {
+                            // Retrying on the same serial port doesn't help, a fresh process
+                            // opens it again. systemd restarts the service on failure.
+                            error!(
+                                ?timeout,
+                                "Servo bus not responding. Exiting so the service restarts"
+                            );
+                            _ = IocContainer::global_instance()
+                                .service::<SpeechService>()?
+                                .play_sound(SERVO_BUS_FAILURE_SOUND)
+                                .await;
+                            std::process::exit(1);
+                        }
                         HopperError::GenericIkError => {
                             warn!("Error is generic IK error. Restarting");
 
@@ -594,7 +658,7 @@ impl MotionControllerLoop {
     async fn control_loop(&mut self) -> HopperResult<()> {
         tracing::info!("Starting control loop");
         // try to estimate current body state
-        self.initialize_body_state().await?;
+        with_timeout(STARTUP_SERVO_READ_TIMEOUT, self.initialize_body_state()).await?;
 
         let mut interval = time::interval(TICK_DURATION);
         interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
@@ -701,7 +765,21 @@ impl MotionControllerLoop {
                     continue;
                 }
 
-                if self.command.move_command.should_move() || self.should_reset_legs() {
+                if self.gait_engine.requested_gait() != self.command.gait {
+                    self.gait_engine.request_gait(self.command.gait);
+                }
+                let original_gait = self.gait_engine.gait().is_original();
+
+                if !original_gait
+                    && (self.command.move_command.should_move()
+                        || self.gait_engine.is_active()
+                        || self.should_reset_legs())
+                {
+                    self.gait_engine_tick().await?;
+                    interval.tick().await;
+                } else if original_gait
+                    && (self.command.move_command.should_move() || self.should_reset_legs())
+                {
                     self.last_tripod.invert();
                     let target = step_with_relaxed_transformation(
                         &self.last_written_pose,
@@ -766,6 +844,38 @@ impl MotionControllerLoop {
         Ok(())
     }
 
+    /// Advance the phase based gait engine by one tick
+    async fn gait_engine_tick(&mut self) -> HopperResult<()> {
+        self.gait_engine.set_config(self.command.gait_config);
+        // something else moved the legs since the last gait tick
+        // (high five, single leg mode, error recovery...). Pick up from there.
+        let engine_out_of_sync =
+            self.gait_engine.is_active() && self.gait_engine.positions() != self.last_written_pose;
+        if !self.gait_engine.is_active() || engine_out_of_sync {
+            info!("Starting {:?} gait", self.gait_engine.gait());
+            self.gait_engine.start(&self.last_written_pose);
+            self.last_gait_tick = Instant::now() - TICK_DURATION;
+        }
+        let dt = self.last_gait_tick.elapsed().as_secs_f32();
+        self.last_gait_tick = Instant::now();
+
+        self.shift_transformation();
+        let new_pose =
+            self.gait_engine
+                .tick(dt, &self.transformed_relaxed(), &self.command.move_command);
+        self.ik_controller.move_to_positions(&new_pose).await?;
+        self.last_written_pose = new_pose;
+        self.control_loop_rate_tracker.tick();
+
+        if !self.gait_engine.is_active() {
+            info!("Gait engine stopped");
+            // legs are back in neutral. Original tripod doesn't need to reset them.
+            self.lrl_reset = true;
+            self.rlr_reset = true;
+        }
+        Ok(())
+    }
+
     /// Squirm in panic until righted again
     ///
     /// Triggered when the IMU reports that the robot is held upside down
@@ -815,6 +925,16 @@ impl MotionControllerLoop {
         }
         Ok(())
     }
+}
+
+/// Fail with [`HopperError::ServoBusTimeout`] if `future` takes longer than `duration`
+async fn with_timeout<T>(
+    duration: Duration,
+    future: impl std::future::Future<Output = HopperResult<T>>,
+) -> HopperResult<T> {
+    time::timeout(duration, future)
+        .await
+        .map_err(|_| HopperError::ServoBusTimeout(duration))?
 }
 
 pub trait RotateTowards {
@@ -890,6 +1010,24 @@ mod tests {
     use approx::assert_relative_eq;
 
     use super::*;
+
+    #[tokio::test]
+    async fn with_timeout_fails_on_hang() {
+        let result: HopperResult<()> =
+            with_timeout(Duration::from_millis(10), std::future::pending()).await;
+        assert!(matches!(result, Err(HopperError::ServoBusTimeout(_))));
+    }
+
+    #[tokio::test]
+    async fn with_timeout_passes_results_through() {
+        let result = with_timeout(Duration::from_secs(1), async { Ok(5) }).await;
+        assert_eq!(result.unwrap(), 5);
+        let result: HopperResult<()> = with_timeout(Duration::from_secs(1), async {
+            Err(HopperError::GenericIkError)
+        })
+        .await;
+        assert!(matches!(result, Err(HopperError::GenericIkError)));
+    }
 
     #[test]
     fn rotate_towards_single_step() {

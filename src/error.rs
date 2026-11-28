@@ -46,6 +46,9 @@ pub enum HopperError {
     WrongNumberOfLogs(usize, usize),
     #[error("Gilrs error {0:?}")]
     GilrsError(String),
+    /// The servo bus didn't answer in time. Usually a serial port that stopped accepting writes.
+    #[error("Servo bus didn't respond within {0:?}")]
+    ServoBusTimeout(std::time::Duration),
 }
 
 impl HopperError {

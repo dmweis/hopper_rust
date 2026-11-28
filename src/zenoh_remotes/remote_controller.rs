@@ -4,8 +4,10 @@ use crate::hexapod::LegFlags;
 use crate::high_five::HighFiveServiceController;
 use crate::ioc_container::IocContainer;
 use crate::lidar::LidarServiceController;
+use crate::motion_controller::gait::{GaitConfig, GaitType};
 use crate::motion_controller::walking::{
-    DEFAULT_STEP_DISTANCE, DEFAULT_STEP_HEIGHT, DEFAULT_STEP_TIME,
+    DEFAULT_STEP_DISTANCE, DEFAULT_STEP_HEIGHT, DEFAULT_STEP_TIME, FAST_STEP_DISTANCE,
+    FAST_STEP_TIME,
 };
 use crate::motion_controller::{self, SingleLegCommand};
 use crate::speech::SpeechService;
@@ -220,6 +222,7 @@ struct GamepadController {
     feet_iterator: std::iter::Cycle<std::vec::IntoIter<LegFlags>>,
     height_offset: f32,
     last_gamepad_event_time: DateTime<Utc>,
+    fast_walking: bool,
 }
 
 impl Default for GamepadController {
@@ -244,6 +247,7 @@ impl Default for GamepadController {
             feet_iterator,
             height_offset: 0.0,
             last_gamepad_event_time: Utc::now(),
+            fast_walking: false,
         }
     }
 }
@@ -347,6 +351,13 @@ impl GamepadController {
             gamepad_message,
             last_gamepad_message,
         );
+        let left_thumb_pressed = was_button_pressed_since_last_time(
+            Button::LeftThumb,
+            gamepad_message,
+            last_gamepad_message,
+        );
+        let mode_pressed =
+            was_button_pressed_since_last_time(Button::Mode, gamepad_message, last_gamepad_message);
 
         if lt_pressed {
             self.single_leg_foot = self.feet_iterator.next().unwrap();
@@ -423,28 +434,93 @@ impl GamepadController {
             info!("Starting random dance");
             controller.start_sequence(motion_controller::DanceMove::Random);
         }
+        // left paddle cycles walking speed
         if left_paddle_pressed {
-            self.walking_config.max_step_distance_m = 0.03;
-            self.walking_config.step_time = Duration::from_millis(400);
+            self.fast_walking = !self.fast_walking;
+            let announcement = if self.fast_walking {
+                self.walking_config.max_step_distance_m = FAST_STEP_DISTANCE;
+                self.walking_config.step_time = FAST_STEP_TIME;
+                "Fast walking mode!"
+            } else {
+                self.walking_config.max_step_distance_m = DEFAULT_STEP_DISTANCE;
+                self.walking_config.step_time = DEFAULT_STEP_TIME;
+                "Regular walking mode!"
+            };
+            info!(announcement);
             tokio::spawn(async move {
                 _ = IocContainer::global_instance()
                     .service::<SpeechService>()
                     .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice("Fast walking mode!")
+                    .say_eleven_with_default_voice(announcement)
                     .await;
             });
         }
+
+        // right paddle cycles walking gaits
         if right_paddle_pressed {
-            self.walking_config.max_step_distance_m = DEFAULT_STEP_DISTANCE;
-            self.walking_config.step_time = DEFAULT_STEP_TIME;
+            let gait = self.walking_config.gait.next();
+            self.walking_config.gait = gait;
+            info!("Switching gait to {:?}", gait);
             tokio::spawn(async move {
                 _ = IocContainer::global_instance()
                     .service::<SpeechService>()
                     .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice("Regular walking mode!")
+                    .say_eleven_with_default_voice(&format!("{} gait!", gait.display_name()))
                     .await;
             });
         }
+        // left stick click toggles balance mode
+        if left_thumb_pressed {
+            let balance = !self.walking_config.gait_config.balance;
+            self.walking_config.gait_config.balance = balance;
+            let announcement = if balance {
+                "Balance on!"
+            } else {
+                "Balance off!"
+            };
+            info!(announcement);
+            tokio::spawn(async move {
+                _ = IocContainer::global_instance()
+                    .service::<SpeechService>()
+                    .expect("Failed to get speech service")
+                    .say_eleven_with_default_voice(announcement)
+                    .await;
+            });
+        }
+
+        // Steam button switches between the same gait on the phase based engine
+        // and the Phoenix style engine, for comparing them
+        if mode_pressed {
+            let current = self.walking_config.gait;
+            let announcement = match current.engine_counterpart() {
+                Some(gait) => {
+                    self.walking_config.gait = gait;
+                    info!(
+                        "Steam button: switching gait from {:?} to {:?}",
+                        current, gait
+                    );
+                    format!("{} gait!", gait.display_name())
+                }
+                None => {
+                    info!(
+                        "Steam button: {:?} has no counterpart on the other engine",
+                        current
+                    );
+                    format!("{} has no other version!", current.display_name())
+                }
+            };
+            tokio::spawn(async move {
+                _ = IocContainer::global_instance()
+                    .service::<SpeechService>()
+                    .expect("Failed to get speech service")
+                    .say_eleven_with_default_voice(&announcement)
+                    .await;
+            });
+        }
+
+        // only send updates if something changed
+        controller.set_gait(self.walking_config.gait);
+        controller.set_gait_config(self.walking_config.gait_config);
 
         if lb_down {
             // translation mode
@@ -540,6 +616,12 @@ fn steam_controller_button(code: u32) -> Option<Button> {
         66083 => Some(Button::DPadRight),
         // BTN_THUMB: left trackpad click, sent along with every D-pad press
         65825 => Some(Button::Unknown),
+        // BTN_MODE: Steam button
+        65852 => Some(Button::Mode),
+        // BTN_THUMBL: left stick click
+        65853 => Some(Button::LeftThumb),
+        // BTN_THUMBR: right trackpad click
+        65854 => Some(Button::RightThumb),
         _ => None,
     }
 }
@@ -718,6 +800,10 @@ pub struct WalkingConfig {
     step_height_m: f32,
     max_yaw_rate_deg: f32,
     aggressive_leg_lift: bool,
+    #[serde(default)]
+    gait: GaitType,
+    #[serde(default)]
+    gait_config: GaitConfig,
 }
 
 impl Default for WalkingConfig {
@@ -728,6 +814,8 @@ impl Default for WalkingConfig {
             step_height_m: DEFAULT_STEP_HEIGHT,
             max_yaw_rate_deg: 15.0,
             aggressive_leg_lift: false,
+            gait: GaitType::default(),
+            gait_config: GaitConfig::default(),
         }
     }
 }
@@ -749,6 +837,21 @@ impl WalkingConfig {
         if let Some(aggressive_leg_lift) = msg.aggressive_leg_lift {
             self.aggressive_leg_lift = aggressive_leg_lift;
         }
+        if let Some(gait) = msg.gait {
+            self.gait = gait;
+        }
+        if let Some(balance) = msg.balance {
+            self.gait_config.balance = balance;
+        }
+        if let Some(balance_strength) = msg.balance_strength {
+            self.gait_config.balance_strength = balance_strength;
+        }
+        if let Some(swing_scale) = msg.swing_scale {
+            self.gait_config.swing_scale = swing_scale;
+        }
+        if let Some(vertical_lift) = msg.vertical_lift {
+            self.gait_config.vertical_lift = vertical_lift;
+        }
     }
 }
 
@@ -764,6 +867,16 @@ pub struct WalkingConfigMsg {
     max_yaw_rate_deg: Option<f32>,
     #[serde(default)]
     aggressive_leg_lift: Option<bool>,
+    #[serde(default)]
+    gait: Option<GaitType>,
+    #[serde(default)]
+    balance: Option<bool>,
+    #[serde(default)]
+    balance_strength: Option<f32>,
+    #[serde(default)]
+    swing_scale: Option<f32>,
+    #[serde(default)]
+    vertical_lift: Option<f32>,
 }
 
 fn start_controller_reader() -> Receiver<InputMessage> {
@@ -804,8 +917,16 @@ fn controller_reader(sender: &mut Sender<InputMessage>) -> HopperResult<()> {
 
             gamepad_data.last_event_time = std::time::SystemTime::now().into();
             match gilrs_event.event {
-                gilrs::EventType::ButtonPressed(button, code) => {
-                    let button = steam_controller_button(code.into_u32()).unwrap_or(button.into());
+                gilrs::EventType::ButtonPressed(gilrs_button, code) => {
+                    let button =
+                        steam_controller_button(code.into_u32()).unwrap_or(gilrs_button.into());
+                    // log every press so the mapping can be checked on the robot
+                    info!(
+                        ?button,
+                        ?gilrs_button,
+                        code = code.into_u32(),
+                        "Gamepad button pressed"
+                    );
                     *gamepad_data
                         .button_down_event_counter
                         .entry(button)
@@ -932,6 +1053,9 @@ mod tests {
     #[test]
     fn maps_steam_dpad_by_kernel_code() {
         assert_eq!(steam_controller_button(66080), Some(Button::DPadUp));
+        assert_eq!(steam_controller_button(65852), Some(Button::Mode));
+        assert_eq!(steam_controller_button(65853), Some(Button::LeftThumb));
+        assert_eq!(steam_controller_button(65854), Some(Button::RightThumb));
         assert_eq!(steam_controller_button(66081), Some(Button::DPadDown));
         assert_eq!(steam_controller_button(66082), Some(Button::DPadLeft));
         assert_eq!(steam_controller_button(66083), Some(Button::DPadRight));
