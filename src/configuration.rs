@@ -78,7 +78,7 @@ pub struct HopperOpenAiConfig {
 }
 
 fn default_imu_up_axis() -> [f32; 3] {
-    [0.0, 0.0, 1.0]
+    [0.0, 0.0, -1.0]
 }
 
 fn default_upside_down_angle_degrees() -> f32 {
@@ -95,7 +95,8 @@ fn default_imu_status_topic() -> String {
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct ImuConfig {
-    pub serial_port: String,
+    #[serde(rename = "serial_port")]
+    legacy_serial_port: Option<String>,
     /// unit vector pointing up in the IMU frame when the robot is upright
     #[serde(default = "default_imu_up_axis")]
     pub up_axis: [f32; 3],
@@ -107,6 +108,19 @@ pub struct ImuConfig {
     pub righted_angle_degrees: f32,
     #[serde(default = "default_imu_status_topic")]
     pub status_topic: String,
+}
+
+impl ImuConfig {
+    pub(crate) fn face_up_axis(&self) -> [f32; 3] {
+        if self.legacy_serial_port.as_deref() == Some("/dev/hopper_imu")
+            && self.up_axis == [0.0, 0.0, 1.0]
+        {
+            info!("Using the face IMU up axis (-Z) for the legacy IMU configuration");
+            default_imu_up_axis()
+        } else {
+            self.up_axis
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]

@@ -60,6 +60,17 @@ ctl.!default {
 
 either in `~/.asoundrc` or `/etc/asound.conf`
 
+## Face IMU
+
+The BNO055 IMU streams data through the face controller's serial port
+(`base.face_port`, normally `/dev/hopper_face`). Set `HOPPER_ENABLE_IMU=1` for
+the Hopper process to enable tilt detection and telemetry on `hopper/status/imu`.
+
+The default up axis for the face IMU is `[0.0, 0.0, -1.0]`. Existing configs
+with `imu.serial_port: /dev/hopper_imu` and the old `[0.0, 0.0, 1.0]` axis
+automatically use the face default. To configure a different mounting, remove
+the old `imu.serial_port` setting and set `imu.up_axis` explicitly.
+
 ## Configuring walking over Zenoh
 
 ```shell

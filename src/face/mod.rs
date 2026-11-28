@@ -1,6 +1,7 @@
 pub mod animations;
 pub mod driver;
 
+use crate::imu::{ImuReading, ImuSerialReader};
 use animations::Animation;
 use driver::Result;
 pub use driver::{ColorPacket, LedControllerError, LedDriver, RGB};
@@ -11,6 +12,7 @@ use std::{
     },
     thread::{spawn, JoinHandle},
 };
+use tokio::sync::watch;
 use tracing::*;
 
 enum ColorCommand {
@@ -28,10 +30,24 @@ pub struct FaceController {
 
 impl FaceController {
     pub fn open(port_name: &str) -> Result<Self> {
+        Ok(Self::start(LedDriver::open(port_name)?, None))
+    }
+
+    pub fn open_with_imu(port_name: &str) -> Result<(Self, watch::Receiver<Option<ImuReading>>)> {
+        Self::start_with_imu(LedDriver::open(port_name)?)
+    }
+
+    fn start_with_imu(driver: LedDriver) -> Result<(Self, watch::Receiver<Option<ImuReading>>)> {
+        let (sender, readings) = watch::channel(None);
+        let imu_reader = ImuSerialReader::spawn(driver.imu_read_port()?, sender);
+        Ok((Self::start(driver, Some(imu_reader)), readings))
+    }
+
+    fn start(mut driver: LedDriver, imu_reader: Option<ImuSerialReader>) -> Self {
         let (sender, rx) = sync_channel(5);
-        let mut driver = LedDriver::open(port_name)?;
 
         let join_handle = spawn(move || {
+            let _imu_reader = imu_reader;
             let mut permanent_animation = Animation::Off;
             let mut animation = permanent_animation.clone();
             let mut iterator = animation.to_iterator();
@@ -69,11 +85,11 @@ impl FaceController {
                 }
             }
         });
-        Ok(FaceController {
+        FaceController {
             sender,
             thread_handle: Some(join_handle),
             last_animation: Mutex::new(None),
-        })
+        }
     }
 
     pub fn larson_scanner(&self, color: RGB) -> Result<()> {

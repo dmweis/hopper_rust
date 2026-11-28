@@ -1,6 +1,6 @@
 use cobs_rs::stuff;
-use serialport::TTYPort;
-use std::{convert::TryInto, io::Write};
+use serialport::{SerialPort, TTYPort};
+use std::{convert::TryInto, io::Write, time::Duration};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -184,6 +184,12 @@ impl LedDriver {
         Ok(controller)
     }
 
+    pub(super) fn imu_read_port(&self) -> Result<TTYPort> {
+        let mut port = self.port.try_clone_native()?;
+        port.set_timeout(Duration::from_millis(100))?;
+        Ok(port)
+    }
+
     pub fn send(&mut self, message: &ColorPacket) -> Result<()> {
         self.port.write_all(&message.to_data())?;
         Ok(())
@@ -203,6 +209,9 @@ impl Drop for LedDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::face::FaceController;
+    use std::io::Read;
+    use tokio::time::{sleep, timeout};
 
     #[test]
     fn creating_color_packet_does_not_panic() {
@@ -286,5 +295,45 @@ mod tests {
         let packet = ColorPacket::with_color(color);
         let encoded = packet.to_data();
         assert_eq!(encoded[PIXEL_COUNT * 3 + 1], 0);
+    }
+
+    #[tokio::test]
+    async fn shares_the_face_serial_port_between_leds_and_imu() {
+        let (mut mcu, slave) = TTYPort::pair().unwrap();
+        mcu.set_timeout(Duration::from_secs(2)).unwrap();
+        let mut driver = LedDriver { port: slave };
+        driver.turn_off().unwrap();
+        let (controller, mut readings) = FaceController::start_with_imu(driver).unwrap();
+
+        // The initial all-off LED frame still travels to the MCU as COBS.
+        let mut frame = [0; PIXEL_COUNT * 3 + 2];
+        mcu.read_exact(&mut frame).unwrap();
+        let (delimiter, encoded) = frame.split_last().unwrap();
+        assert_eq!(*delimiter, 0);
+        assert!(encoded.iter().all(|&byte| byte == 1));
+
+        // Start mid-packet, then split a complete packet across a read timeout.
+        mcu.write_all(b"0,3,0,0\r\n0.6721,-0.7404,-0.0074,-0.0045, ")
+            .unwrap();
+        sleep(Duration::from_millis(150)).await;
+        mcu.write_all(b"-0.06,0.07,-0.09, 0.00,0.00,0.13, 0,3,0,0\r\n")
+            .unwrap();
+
+        timeout(Duration::from_secs(2), readings.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        let reading = readings.borrow_and_update().unwrap();
+        assert_eq!(reading.linear_acceleration.z, -0.09);
+
+        controller.solid_color(RED).unwrap();
+        let red_frame = ColorPacket::with_color(RED).to_data();
+        assert!((0..12).any(|_| {
+            mcu.read_exact(&mut frame).unwrap();
+            frame == red_frame
+        }));
+
+        drop(controller);
+        assert!(readings.changed().await.is_err());
     }
 }
