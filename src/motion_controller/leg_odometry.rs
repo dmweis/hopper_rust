@@ -67,7 +67,7 @@ impl LegOdometry {
     /// Integrate the body motion between two written poses
     ///
     /// `grounded` marks the feet that were on the ground for both poses,
-    /// in [`LegPositions::as_legs`] order.
+    /// in `LegPositions::as_legs` order.
     pub fn step(&mut self, before: &LegPositions, after: &LegPositions, grounded: [bool; 6]) {
         if let Some(motion) = body_motion(before, after, grounded) {
             self.pose.compose(motion);
@@ -91,7 +91,7 @@ pub fn grounded_through(before: [bool; 6], after: [bool; 6]) -> [bool; 6] {
 
 /// Body motion that moves the grounded feet from `before` to `after`
 ///
-/// None with fewer than [`MIN_GROUNDED_FEET`] grounded feet or an implausible jump.
+/// None with fewer than `MIN_GROUNDED_FEET` grounded feet or an implausible jump.
 pub fn body_motion(
     before: &LegPositions,
     after: &LegPositions,

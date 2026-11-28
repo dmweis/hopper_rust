@@ -1,12 +1,12 @@
 //! Map navigation along planned paths. Mapper observations, plans and browser intent all expire.
 //!
 //! The mapping service plans a path on its occupancy grid. Navigation asks for one when it
-//! starts, then again every [`REPLAN_INTERVAL`], when Hopper drifts off the path and when it
-//! has waited for clearance for [`CLEARANCE_REPLAN_DELAY`]. Plans arrive over zenoh while the
-//! control loop keeps ticking: [`Navigation::plan_request`] hands out the queries and
-//! [`Navigation::plan_reply`] takes the answers, and ticks only use a plan while it's fresh.
+//! starts, then again every `REPLAN_INTERVAL`, when Hopper drifts off the path and when it
+//! has waited for clearance for `CLEARANCE_REPLAN_DELAY`. Plans arrive over zenoh while the
+//! control loop keeps ticking: `Navigation::plan_request` hands out the queries and
+//! `Navigation::plan_reply` takes the answers, and ticks only use a plan while it's fresh.
 //!
-//! Every tick follows a carrot [`LOOKAHEAD_M`] along the path from the closest point on it,
+//! Every tick follows a carrot `LOOKAHEAD_M` along the path from the closest point on it,
 //! turned into the LiDAR frame with the pose yaw. The mapper's local clearance then picks the
 //! heading closest to it, like before. Hopper walks holonomically and doesn't turn.
 
@@ -439,8 +439,8 @@ impl Navigation {
 
     /// The plan query to send now, if one is due
     ///
-    /// Due without a plan, when the plan is [`REPLAN_INTERVAL`] old, when Hopper is off the
-    /// path, and once after waiting for clearance for [`CLEARANCE_REPLAN_DELAY`].
+    /// Due without a plan, when the plan is `REPLAN_INTERVAL` old, when Hopper is off the
+    /// path, and once after waiting for clearance for `CLEARANCE_REPLAN_DELAY`.
     /// Only one is in flight at a time.
     pub fn plan_request(&mut self, now: Instant) -> Option<PlanQuery> {
         let run = self.run.as_mut()?;

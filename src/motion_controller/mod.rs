@@ -1067,7 +1067,7 @@ impl MotionControllerLoop {
     }
 }
 
-/// Which legs are in `legs`, in [`LegPositions::as_legs`] order
+/// Which legs are in `legs`, in `LegPositions::as_legs` order
 pub(crate) fn leg_mask(legs: LegFlags) -> [bool; 6] {
     [
         LegFlags::LEFT_FRONT,
