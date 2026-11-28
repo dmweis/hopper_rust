@@ -181,6 +181,9 @@ Balance settings apply right away, swing settings when the robot starts walking.
 | `phoenix_home_position_limit_m` | 0.002 | 0.001 to 0.005 | Phoenix style gaits only: legs closer than this to neutral count as home, which decides when walking stops. Applied when the robot starts walking. Feet left off neutral slide there after the stop |
 | `phoenix_home_rotation_limit_deg` | 2 | 1 to 5 | Phoenix style gaits only: rotation part of the home limit |
 | `phoenix_balance_delay` | `false` | `true`/`false` | Phoenix style gaits only: Phoenix's `BALANCE_DELAY`, each gait step lasts 100 ms longer while balance is on |
+| `non_walk_step_height_m` | 0.03 | 0.01 to 0.05 | step height when standing up and sitting down |
+| `body_translation_step_m` | 0.004 | 0.001 to 0.008 | how far the body moves towards a new pose per 20 ms tick |
+| `body_rotation_step_deg` | 1 | 0.25 to 3 | how far the body turns towards a new pose per 20 ms tick |
 
 ### Phoenix gait tables
 

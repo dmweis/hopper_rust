@@ -1134,6 +1134,9 @@ impl WalkingConfig {
             phoenix_home_rotation_limit_deg: Some(self.gait_config.phoenix_home_rotation_limit_deg),
             phoenix_balance_delay: Some(self.gait_config.phoenix_balance_delay),
             phoenix_gait_tables: Some(self.gait_config.phoenix_gait_tables.to_map()),
+            non_walk_step_height_m: Some(self.gait_config.non_walk_step_height_m),
+            body_translation_step_m: Some(self.gait_config.body_translation_step_m),
+            body_rotation_step_deg: Some(self.gait_config.body_rotation_step_deg),
         }
     }
 
@@ -1209,6 +1212,15 @@ impl WalkingConfig {
         if let Some(phoenix_balance_delay) = msg.phoenix_balance_delay {
             self.gait_config.phoenix_balance_delay = phoenix_balance_delay;
         }
+        if let Some(non_walk_step_height_m) = msg.non_walk_step_height_m {
+            self.gait_config.non_walk_step_height_m = non_walk_step_height_m;
+        }
+        if let Some(body_translation_step_m) = msg.body_translation_step_m {
+            self.gait_config.body_translation_step_m = body_translation_step_m;
+        }
+        if let Some(body_rotation_step_deg) = msg.body_rotation_step_deg {
+            self.gait_config.body_rotation_step_deg = body_rotation_step_deg;
+        }
         let mut errors = vec![];
         for (gait, table) in msg.phoenix_gait_tables.unwrap_or_default() {
             if let Err(error) = self.gait_config.phoenix_gait_tables.set(gait, table) {
@@ -1271,6 +1283,12 @@ pub struct WalkingConfigMsg {
     /// Tables that fail [`PhoenixGaitTable::validate`] are rejected.
     #[serde(default)]
     pub phoenix_gait_tables: Option<BTreeMap<GaitType, PhoenixGaitTable>>,
+    #[serde(default)]
+    pub non_walk_step_height_m: Option<f32>,
+    #[serde(default)]
+    pub body_translation_step_m: Option<f32>,
+    #[serde(default)]
+    pub body_rotation_step_deg: Option<f32>,
 }
 
 fn start_controller_reader() -> Receiver<InputMessage> {

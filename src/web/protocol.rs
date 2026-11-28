@@ -177,6 +177,9 @@ pub struct Limits {
     pub phoenix_balance_center_height_m: Range,
     pub phoenix_home_position_limit_m: Range,
     pub phoenix_home_rotation_limit_deg: Range,
+    pub non_walk_step_height_m: Range,
+    pub body_translation_step_m: Range,
+    pub body_rotation_step_deg: Range,
 }
 
 pub const LIMITS: Limits = Limits {
@@ -214,6 +217,9 @@ pub const LIMITS: Limits = Limits {
         GaitConfig::PHOENIX_HOME_ROTATION_LIMIT_DEG_LIMIT,
         0.5,
     ),
+    non_walk_step_height_m: Range::from_limit(GaitConfig::NON_WALK_STEP_HEIGHT_LIMIT, 0.001),
+    body_translation_step_m: Range::from_limit(GaitConfig::BODY_TRANSLATION_STEP_LIMIT, 0.0005),
+    body_rotation_step_deg: Range::from_limit(GaitConfig::BODY_ROTATION_STEP_DEG_LIMIT, 0.25),
 };
 
 impl WalkingConfigMsg {
@@ -267,6 +273,18 @@ impl WalkingConfigMsg {
             ),
             phoenix_balance_delay: self.phoenix_balance_delay,
             phoenix_gait_tables: self.phoenix_gait_tables,
+            non_walk_step_height_m: clamp(
+                self.non_walk_step_height_m,
+                limits.non_walk_step_height_m,
+            ),
+            body_translation_step_m: clamp(
+                self.body_translation_step_m,
+                limits.body_translation_step_m,
+            ),
+            body_rotation_step_deg: clamp(
+                self.body_rotation_step_deg,
+                limits.body_rotation_step_deg,
+            ),
         }
     }
 }

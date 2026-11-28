@@ -147,6 +147,14 @@ pub struct GaitConfig {
     /// Change them with [`PhoenixGaitTables::set`], which rejects tables that don't walk properly.
     /// Applied when the robot starts walking.
     pub phoenix_gait_tables: PhoenixGaitTables,
+
+    // Advanced body settings, used by the motion controller for every gait.
+    /// Step height when standing up and sitting down, in meters. 0.01 to 0.05.
+    pub non_walk_step_height_m: f32,
+    /// How far the body moves towards a new pose each tick (50 Hz), in meters. 0.001 to 0.008.
+    pub body_translation_step_m: f32,
+    /// How far the body turns towards a new pose each tick (50 Hz), in degrees. 0.25 to 3.0.
+    pub body_rotation_step_deg: f32,
 }
 
 /// Allowed range of a tunable setting
@@ -191,6 +199,9 @@ impl Default for GaitConfig {
             phoenix_home_rotation_limit_deg: Self::DEFAULT_PHOENIX_HOME_ROTATION_LIMIT_DEG,
             phoenix_balance_delay: false,
             phoenix_gait_tables: PhoenixGaitTables::default(),
+            non_walk_step_height_m: Self::DEFAULT_NON_WALK_STEP_HEIGHT,
+            body_translation_step_m: Self::DEFAULT_BODY_TRANSLATION_STEP,
+            body_rotation_step_deg: Self::DEFAULT_BODY_ROTATION_STEP_DEG,
         }
     }
 }
@@ -210,6 +221,14 @@ impl GaitConfig {
     const DEFAULT_DIRECTION_DECELERATION: f32 = 0.1;
     const DEFAULT_ROTATION_DECELERATION_DEG: f32 = 60.0;
 
+    const DEFAULT_NON_WALK_STEP_HEIGHT: f32 = 0.03;
+    const DEFAULT_BODY_TRANSLATION_STEP: f32 = 0.004;
+    const DEFAULT_BODY_ROTATION_STEP_DEG: f32 = 1.0;
+
+    pub const NON_WALK_STEP_HEIGHT_LIMIT: Limit = Limit::new(0.01, 0.05);
+    pub const BODY_TRANSLATION_STEP_LIMIT: Limit = Limit::new(0.001, 0.008);
+    pub const BODY_ROTATION_STEP_DEG_LIMIT: Limit = Limit::new(0.25, 3.0);
+
     const DEFAULT_PHOENIX_BALANCE_CENTER_HEIGHT: f32 = 0.15;
     const DEFAULT_PHOENIX_HOME_POSITION_LIMIT: f32 = 0.002;
     const DEFAULT_PHOENIX_HOME_ROTATION_LIMIT_DEG: f32 = 2.0;
@@ -224,6 +243,31 @@ impl GaitConfig {
     pub const BALANCE_SHIFT_PENALTY_LIMIT: Limit = Limit::new(0.0, 0.2);
     pub const DIRECTION_DECELERATION_LIMIT: Limit = Limit::new(0.02, 0.2);
     pub const ROTATION_DECELERATION_DEG_LIMIT: Limit = Limit::new(10.0, 120.0);
+
+    pub(crate) fn non_walk_step_height(&self) -> f32 {
+        Self::NON_WALK_STEP_HEIGHT_LIMIT.clamp(
+            self.non_walk_step_height_m,
+            Self::DEFAULT_NON_WALK_STEP_HEIGHT,
+        )
+    }
+
+    /// Meters per tick
+    pub(crate) fn body_translation_step(&self) -> f32 {
+        Self::BODY_TRANSLATION_STEP_LIMIT.clamp(
+            self.body_translation_step_m,
+            Self::DEFAULT_BODY_TRANSLATION_STEP,
+        )
+    }
+
+    /// Radians per tick
+    pub(crate) fn body_rotation_step(&self) -> f32 {
+        Self::BODY_ROTATION_STEP_DEG_LIMIT
+            .clamp(
+                self.body_rotation_step_deg,
+                Self::DEFAULT_BODY_ROTATION_STEP_DEG,
+            )
+            .to_radians()
+    }
 
     pub(crate) fn phoenix_balance_center_height(&self) -> f32 {
         Self::PHOENIX_BALANCE_CENTER_HEIGHT_LIMIT.clamp(
@@ -1896,6 +1940,41 @@ mod tests {
             defaults.rotation_deceleration()
         );
         assert_relative_eq!(not_finite.balance_strength(), 1.0);
+    }
+
+    #[test]
+    fn body_settings_default_and_clamp() {
+        let config = GaitConfig::default();
+        assert_relative_eq!(config.non_walk_step_height(), 0.03);
+        assert_relative_eq!(config.body_translation_step(), 0.004);
+        assert_relative_eq!(config.body_rotation_step(), PI / 180.0);
+        let high = GaitConfig {
+            non_walk_step_height_m: 1.0,
+            body_translation_step_m: 1.0,
+            body_rotation_step_deg: 90.0,
+            ..Default::default()
+        };
+        assert_relative_eq!(high.non_walk_step_height(), 0.05);
+        assert_relative_eq!(high.body_translation_step(), 0.008);
+        assert_relative_eq!(high.body_rotation_step(), 3.0_f32.to_radians());
+        let low = GaitConfig {
+            non_walk_step_height_m: -1.0,
+            body_translation_step_m: 0.0,
+            body_rotation_step_deg: 0.0,
+            ..Default::default()
+        };
+        assert_relative_eq!(low.non_walk_step_height(), 0.01);
+        assert_relative_eq!(low.body_translation_step(), 0.001);
+        assert_relative_eq!(low.body_rotation_step(), 0.25_f32.to_radians());
+        let not_finite = GaitConfig {
+            non_walk_step_height_m: f32::NAN,
+            body_translation_step_m: f32::INFINITY,
+            body_rotation_step_deg: f32::NAN,
+            ..Default::default()
+        };
+        assert_relative_eq!(not_finite.non_walk_step_height(), 0.03);
+        assert_relative_eq!(not_finite.body_translation_step(), 0.004);
+        assert_relative_eq!(not_finite.body_rotation_step(), PI / 180.0);
     }
 
     #[test]

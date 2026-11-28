@@ -146,7 +146,7 @@ impl MotionController {
         self.command.gait
     }
 
-    /// Tune the phase based gaits. See [`GaitConfig`].
+    /// Tune the gaits and how the body moves. See [`GaitConfig`].
     pub fn set_gait_config(&mut self, config: GaitConfig) {
         if self.command.gait_config != config {
             info!(?config, "Setting gait config");
@@ -280,11 +280,6 @@ enum BlockingCommand {
 
 const TICK_DURATION: Duration = Duration::from_millis(1000 / 50);
 const MAX_MOVE: f32 = 0.001;
-const MAX_TRANSLATION_STEP: f32 = 0.004;
-// TODO(David): Decide on this setting or make it configurable
-// const MAX_TRANSLATION_STEP: f32 = 0.005;
-const MAX_ROTATION_STEP: f32 = std::f32::consts::PI / 180.0;
-const NON_WALK_STEP_HEIGHT: f32 = 0.03;
 const GROUNDED_STEP_HEIGHT: f32 = -0.0;
 const VOLTAGE_READ_PERIOD: Duration = Duration::from_millis(1000);
 /// Longest the startup servo reads may take
@@ -558,6 +553,7 @@ impl MotionControllerLoop {
     ///
     /// Uses the last tripod to alternate steps
     async fn transition_step(&mut self, states: &[&LegPositions]) -> HopperResult<()> {
+        let step_height = self.command.gait_config.non_walk_step_height();
         let mut interval = time::interval(TICK_DURATION);
         interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         for pose in states {
@@ -569,7 +565,7 @@ impl MotionControllerLoop {
                 self.last_written_pose,
                 target,
                 MAX_MOVE,
-                NON_WALK_STEP_HEIGHT,
+                step_height,
                 self.last_tripod,
                 false,
             ) {
@@ -585,7 +581,7 @@ impl MotionControllerLoop {
                 self.last_written_pose,
                 target,
                 MAX_MOVE,
-                NON_WALK_STEP_HEIGHT,
+                step_height,
                 self.last_tripod,
                 false,
             ) {
@@ -599,14 +595,16 @@ impl MotionControllerLoop {
 
     /// shifts transformation towards desired pose
     fn shift_transformation(&mut self) {
-        let (new_translation, _moved) = self
-            .current_translation
-            .move_towards(&self.command.linear_translation, &MAX_TRANSLATION_STEP);
+        let (new_translation, _moved) = self.current_translation.move_towards(
+            &self.command.linear_translation,
+            &self.command.gait_config.body_translation_step(),
+        );
         self.current_translation = new_translation;
 
-        let (new_rotation, _moved) = self
-            .current_rotation
-            .rotate_towards(&self.command.body_rotation, MAX_ROTATION_STEP);
+        let (new_rotation, _moved) = self.current_rotation.rotate_towards(
+            &self.command.body_rotation,
+            self.command.gait_config.body_rotation_step(),
+        );
         self.current_rotation = new_rotation;
     }
 
