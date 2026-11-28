@@ -36,6 +36,10 @@ name = "hopper"
 name = "remote_controller"
 required-features = ["gilrs"]
 
+[[example]]
+name = "eleven_labs"
+required-features = ["audio"]
+
 [features]
 audio = ["rodio"]
 default = ["audio", "gilrs"]

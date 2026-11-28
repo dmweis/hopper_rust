@@ -41,6 +41,8 @@ static DESCRIPTOR_POOL: Lazy<DescriptorPool> = Lazy::new(|| {
 /// protobuf
 pub mod foxglove {
     #![allow(non_snake_case)]
+    // The upstream .proto comments hold matrix diagrams in ```ignore blocks.
+    #![allow(rustdoc::invalid_rust_codeblocks)]
     include!(concat!(env!("OUT_DIR"), "/foxglove.rs"));
 }
 

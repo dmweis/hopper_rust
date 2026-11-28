@@ -2,7 +2,6 @@ use crate::hexapod::LegFlags;
 use crate::ik_controller::leg_positions::LegPositions;
 use nalgebra::{distance, Point3, Rotation2, Rotation3, Vector2, Vector3};
 use serde::{Deserialize, Serialize};
-use std::f32;
 use std::time::{Duration, Instant};
 use tracing::*;
 
@@ -404,7 +403,7 @@ pub(crate) fn step_lifted_leg(
     let height = if aggressive_leg_lift && progress < 0.5 {
         step_height + start.z
     } else {
-        (progress * f32::consts::PI).sin() * step_height + start.z
+        (progress * std::f32::consts::PI).sin() * step_height + start.z
     };
     let new_position = Point3::new(current_translation.x, current_translation.y, height);
     (new_position, true)
