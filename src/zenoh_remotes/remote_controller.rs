@@ -6,7 +6,8 @@ use crate::ioc_container::IocContainer;
 use crate::lidar::LidarServiceController;
 use crate::motion_controller::gait::GaitType;
 use crate::motion_controller::walking::{
-    DEFAULT_STEP_DISTANCE, DEFAULT_STEP_HEIGHT, DEFAULT_STEP_TIME, FAST_STEP_TIME,
+    DEFAULT_STEP_DISTANCE, DEFAULT_STEP_HEIGHT, DEFAULT_STEP_TIME, FAST_STEP_DISTANCE,
+    FAST_STEP_TIME,
 };
 use crate::motion_controller::{self, SingleLegCommand};
 use crate::speech::SpeechService;
@@ -221,6 +222,7 @@ struct GamepadController {
     feet_iterator: std::iter::Cycle<std::vec::IntoIter<LegFlags>>,
     height_offset: f32,
     last_gamepad_event_time: DateTime<Utc>,
+    fast_walking: bool,
 }
 
 impl Default for GamepadController {
@@ -245,6 +247,7 @@ impl Default for GamepadController {
             feet_iterator,
             height_offset: 0.0,
             last_gamepad_event_time: Utc::now(),
+            fast_walking: false,
         }
     }
 }
@@ -348,11 +351,6 @@ impl GamepadController {
             gamepad_message,
             last_gamepad_message,
         );
-        let right_thumb_pressed = was_button_pressed_since_last_time(
-            Button::RightThumb,
-            gamepad_message,
-            last_gamepad_message,
-        );
 
         if lt_pressed {
             self.single_leg_foot = self.feet_iterator.next().unwrap();
@@ -429,30 +427,30 @@ impl GamepadController {
             info!("Starting random dance");
             controller.start_sequence(motion_controller::DanceMove::Random);
         }
+        // left paddle cycles walking speed
         if left_paddle_pressed {
-            self.walking_config.max_step_distance_m = 0.03;
-            self.walking_config.step_time = FAST_STEP_TIME;
+            self.fast_walking = !self.fast_walking;
+            let announcement = if self.fast_walking {
+                self.walking_config.max_step_distance_m = FAST_STEP_DISTANCE;
+                self.walking_config.step_time = FAST_STEP_TIME;
+                "Fast walking mode!"
+            } else {
+                self.walking_config.max_step_distance_m = DEFAULT_STEP_DISTANCE;
+                self.walking_config.step_time = DEFAULT_STEP_TIME;
+                "Regular walking mode!"
+            };
+            info!(announcement);
             tokio::spawn(async move {
                 _ = IocContainer::global_instance()
                     .service::<SpeechService>()
                     .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice("Fast walking mode!")
-                    .await;
-            });
-        }
-        if right_paddle_pressed {
-            self.walking_config.max_step_distance_m = DEFAULT_STEP_DISTANCE;
-            self.walking_config.step_time = DEFAULT_STEP_TIME;
-            tokio::spawn(async move {
-                _ = IocContainer::global_instance()
-                    .service::<SpeechService>()
-                    .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice("Regular walking mode!")
+                    .say_eleven_with_default_voice(announcement)
                     .await;
             });
         }
 
-        if right_thumb_pressed {
+        // right paddle cycles walking gaits
+        if right_paddle_pressed {
             let gait = self.walking_config.gait.next();
             self.walking_config.gait = gait;
             info!("Switching gait to {:?}", gait);
@@ -563,7 +561,7 @@ fn steam_controller_button(code: u32) -> Option<Button> {
         65825 => Some(Button::Unknown),
         // BTN_THUMBL: left stick click
         65853 => Some(Button::LeftThumb),
-        // BTN_THUMBR: right trackpad click. Cycles walking gaits.
+        // BTN_THUMBR: right trackpad click
         65854 => Some(Button::RightThumb),
         _ => None,
     }

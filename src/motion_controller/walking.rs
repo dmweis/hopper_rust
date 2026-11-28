@@ -13,6 +13,7 @@ pub const DEFAULT_STEP_TIME: Duration = Duration::from_millis(360);
 pub const FAST_STEP_TIME: Duration = Duration::from_millis(160);
 pub const DEFAULT_STEP_HEIGHT: f32 = 0.03;
 pub const DEFAULT_STEP_DISTANCE: f32 = 0.025;
+pub const FAST_STEP_DISTANCE: f32 = 0.03;
 
 #[derive(Debug, Serialize, Deserialize, Copy, Clone, PartialEq)]
 pub struct MoveCommand {
