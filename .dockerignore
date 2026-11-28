@@ -3,6 +3,9 @@
 .git
 .dockerignore
 target/
+# Claude Code worktrees live inside the repo, each with its own multi-GB target/
+.claude/
+**/target/
 Dockerfile
 dev_settings.yaml
 docker_out/
