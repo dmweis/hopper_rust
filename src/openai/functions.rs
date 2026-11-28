@@ -166,7 +166,7 @@ pub enum FaceColor {
 pub enum FaceAnimation {
     /// Similar to KITT from the show Knight Rider
     LarsonScanner,
-    /// Looks like a wave form of a human voice
+    /// A persistent voice waveform, for use only when explicitly requested.
     SpeakingAnimation,
     /// Pulsating light
     BreathingAnimation,
@@ -186,7 +186,9 @@ impl ChatGptFunction for FaceDisplayFuncCallback {
     }
 
     fn description(&self) -> String {
-        "Control the face panel on the Hopper robot. You can set the color and animation."
+        "Change the face panel's color or animation as a deliberate display effect. \
+         Hopper animates its face automatically while speaking. Use speaking_animation only \
+         when the user explicitly requests that display effect."
             .to_string()
     }
 

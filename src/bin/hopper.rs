@@ -94,8 +94,6 @@ async fn main() -> Result<()> {
             OrientationStatus::default(),
         )
     };
-    face_controller.larson_scanner(hopper_rust::face::driver::PURPLE)?;
-
     let ioc_container = IocContainer::global_instance();
     ioc_container.register(zenoh_session.clone());
 
@@ -210,6 +208,7 @@ async fn main() -> Result<()> {
             motion_controller.status_receiver(),
             zenoh_session.clone(),
             mapping_client,
+            &app_config.openai.wakeword_topic_prefix,
         )
         .await;
     } else {

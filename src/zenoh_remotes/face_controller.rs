@@ -1,4 +1,5 @@
 use crate::error::{HopperError, HopperResult};
+use crate::face::driver::{PURPLE, RGB};
 use crate::face::FaceController;
 use crate::zenoh_remotes::topic_consts::{
     FACE_ANIMATION_SUBSCRIBER, FACE_COLOR_SUBSCRIBER, FACE_RANDOM_SUBSCRIBER,
@@ -10,10 +11,16 @@ use tokio::select;
 use tracing::*;
 use zenoh::Session;
 
+pub(crate) const RESET_FACE_COMMAND: &str = "default";
+const DEFAULT_ANIMATION: &str = "larson_scanner";
+const DEFAULT_COLOR: RGB = PURPLE;
+
 pub async fn start_face_controller(
     face_controller: Arc<FaceController>,
     zenoh_session: Arc<Session>,
 ) -> anyhow::Result<()> {
+    set_animation(&face_controller, DEFAULT_ANIMATION, DEFAULT_COLOR)?;
+
     let face_color_subscriber = zenoh_session
         .declare_subscriber(FACE_COLOR_SUBSCRIBER)
         .await
@@ -30,8 +37,8 @@ pub async fn start_face_controller(
         .map_err(HopperError::ZenohError)?;
 
     tokio::spawn(async move {
-        let mut selected_color = crate::face::driver::PURPLE;
-        let mut selected_animation = String::from("larson_scanner");
+        let mut selected_color = DEFAULT_COLOR;
+        let mut selected_animation = DEFAULT_ANIMATION.to_owned();
 
         loop {
             let res: anyhow::Result<()> = async {
@@ -55,8 +62,13 @@ pub async fn start_face_controller(
                     animation = face_animation_subscriber.recv_async() => {
                         let animation = animation.map_err(HopperError::ZenohError)?;
                         let animation: String = animation.payload().try_to_string()?.into_owned();
-                        selected_animation = animation;
-                        info!("Received face animation command {}", selected_animation);
+                        info!("Received face animation command {}", animation);
+                        if animation.eq_ignore_ascii_case(RESET_FACE_COMMAND) {
+                            selected_color = DEFAULT_COLOR;
+                            selected_animation = DEFAULT_ANIMATION.to_owned();
+                        } else {
+                            selected_animation = animation;
+                        }
                         set_animation(&face_controller, &selected_animation, selected_color)?;
                     }
                     _ = random_face_animation_subscriber.recv_async() => {
@@ -78,7 +90,7 @@ pub async fn start_face_controller(
 fn set_animation(
     face_controller: &FaceController,
     animation: &str,
-    color: crate::face::driver::RGB,
+    color: RGB,
 ) -> anyhow::Result<()> {
     match animation.to_lowercase().as_str() {
         "larson_scanner" => face_controller.larson_scanner(color)?,
