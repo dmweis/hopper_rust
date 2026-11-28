@@ -450,7 +450,22 @@ impl GamepadController {
                 controller.set_body_state(state);
             }
             ControlCommand::WalkingConfig(config) => {
+                let previous_gait = self.walking_config.gait;
+                let previous_balance = self.walking_config.gait_config.balance;
                 self.walking_config.update_from_msg(config);
+                // speak like the Steam Controller does for the same changes
+                let mut announcements = vec![];
+                if self.walking_config.gait != previous_gait {
+                    announcements.push(gait_announcement(self.walking_config.gait));
+                }
+                if self.walking_config.gait_config.balance != previous_balance {
+                    announcements.push(balance_announcement(
+                        self.walking_config.gait_config.balance,
+                    ));
+                }
+                if !announcements.is_empty() {
+                    announce(announcements.join(" "));
+                }
                 info!(
                     "Web remote updated walking config: {:?}",
                     self.walking_config
@@ -460,6 +475,9 @@ impl GamepadController {
             }
             ControlCommand::SpeedMode { fast } => {
                 info!(fast, "Web remote setting walking speed");
+                if fast != self.fast_walking {
+                    announce(speed_announcement(fast));
+                }
                 self.set_fast_walking(fast);
                 return true;
             }
@@ -717,19 +735,7 @@ impl GamepadController {
         // left paddle cycles walking speed
         if left_paddle_pressed {
             self.set_fast_walking(!self.fast_walking);
-            let announcement = if self.fast_walking {
-                "Fast walking mode!"
-            } else {
-                "Regular walking mode!"
-            };
-            info!(announcement);
-            tokio::spawn(async move {
-                _ = IocContainer::global_instance()
-                    .service::<SpeechService>()
-                    .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice(announcement)
-                    .await;
-            });
+            announce(speed_announcement(self.fast_walking));
         }
 
         // right paddle cycles walking gaits
@@ -737,31 +743,13 @@ impl GamepadController {
             let gait = self.walking_config.gait.next();
             self.walking_config.gait = gait;
             info!("Switching gait to {:?}", gait);
-            tokio::spawn(async move {
-                _ = IocContainer::global_instance()
-                    .service::<SpeechService>()
-                    .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice(&format!("{} gait!", gait.display_name()))
-                    .await;
-            });
+            announce(gait_announcement(gait));
         }
         // left stick click toggles balance mode
         if left_thumb_pressed {
             let balance = !self.walking_config.gait_config.balance;
             self.walking_config.gait_config.balance = balance;
-            let announcement = if balance {
-                "Balance on!"
-            } else {
-                "Balance off!"
-            };
-            info!(announcement);
-            tokio::spawn(async move {
-                _ = IocContainer::global_instance()
-                    .service::<SpeechService>()
-                    .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice(announcement)
-                    .await;
-            });
+            announce(balance_announcement(balance));
         }
 
         // Steam button switches between the same gait on the phase based engine
@@ -775,7 +763,7 @@ impl GamepadController {
                         "Steam button: switching gait from {:?} to {:?}",
                         current, gait
                     );
-                    format!("{} gait!", gait.display_name())
+                    gait_announcement(gait)
                 }
                 None => {
                     info!(
@@ -785,13 +773,7 @@ impl GamepadController {
                     format!("{} has no other version!", current.display_name())
                 }
             };
-            tokio::spawn(async move {
-                _ = IocContainer::global_instance()
-                    .service::<SpeechService>()
-                    .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice(&announcement)
-                    .await;
-            });
+            announce(announcement);
         }
 
         // only sends updates if something changed
@@ -858,6 +840,43 @@ impl GamepadController {
         *last_input_message = Some(input_message);
         Ok(())
     }
+}
+
+fn speed_announcement(fast: bool) -> String {
+    if fast {
+        "Fast walking mode!"
+    } else {
+        "Regular walking mode!"
+    }
+    .to_owned()
+}
+
+fn gait_announcement(gait: GaitType) -> String {
+    format!("{} gait!", gait.display_name())
+}
+
+fn balance_announcement(balance: bool) -> String {
+    if balance {
+        "Balance on!"
+    } else {
+        "Balance off!"
+    }
+    .to_owned()
+}
+
+/// Say something without blocking the control loop
+fn announce(announcement: String) {
+    info!(announcement);
+    tokio::spawn(async move {
+        match IocContainer::global_instance().service::<SpeechService>() {
+            Ok(speech) => {
+                if let Err(error) = speech.say_eleven_with_default_voice(&announcement).await {
+                    warn!(%error, "Failed to announce");
+                }
+            }
+            Err(error) => warn!(%error, "No speech service to announce with"),
+        }
+    });
 }
 
 /// Steam Controller buttons gilrs gets wrong, by gilrs event code (0x10000 + linux key code).
