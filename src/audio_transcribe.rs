@@ -1,5 +1,5 @@
 use anyhow::Context;
-use async_openai::{config::OpenAIConfig, types::CreateTranscriptionRequestArgs, Client};
+use async_openai::{config::OpenAIConfig, types::audio::CreateTranscriptionRequestArgs, Client};
 use base64::{engine::general_purpose, Engine};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-const VOICE_TO_TEXT_TRANSCRIBE_MODEL: &str = "whisper-1";
+const VOICE_TO_TEXT_TRANSCRIBE_MODEL: &str = "gpt-transcribe";
 const VOICE_TO_TEXT_TRANSCRIBE_MODEL_ENGLISH_LANGUAGE: &str = "en";
 
 pub async fn start_audio_transcribe_service(
@@ -85,7 +85,7 @@ pub async fn transcribe(
         .prompt(prompt)
         .build()?;
 
-    let response = open_ai_client.audio().transcribe(request).await?;
+    let response = open_ai_client.audio().transcription().create(request).await?;
     Ok(response.text)
 }
 

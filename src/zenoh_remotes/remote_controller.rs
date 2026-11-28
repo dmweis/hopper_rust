@@ -517,6 +517,33 @@ impl GamepadController {
     }
 }
 
+/// Steam Controller buttons gilrs gets wrong, by gilrs event code (0x10000 + linux key code).
+///
+/// gilrs' Steam Controller mapping doesn't match the reworked hid-steam driver
+/// (seen on 6.18): the left paddle showed up as DPadLeft and the D-pad came out
+/// rotated (left/right acted as up/down). The kernel codes themselves are right,
+/// so these buttons are matched by code instead of trusting the gilrs mapping.
+fn steam_controller_button(code: u32) -> Option<Button> {
+    match code {
+        // BTN_GEAR_DOWN, kernels before the hid-steam rework (e.g. 6.1)
+        65872 => Some(Button::LeftPaddle),
+        // BTN_GEAR_UP
+        65873 => Some(Button::RightPaddle),
+        // BTN_GRIPL, newer kernels
+        66084 => Some(Button::LeftPaddle),
+        // BTN_GRIPR
+        66085 => Some(Button::RightPaddle),
+        // BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT
+        66080 => Some(Button::DPadUp),
+        66081 => Some(Button::DPadDown),
+        66082 => Some(Button::DPadLeft),
+        66083 => Some(Button::DPadRight),
+        // BTN_THUMB: left trackpad click, sent along with every D-pad press
+        65825 => Some(Button::Unknown),
+        _ => None,
+    }
+}
+
 fn was_button_pressed_since_last_time(
     button: Button,
     gamepad_message: &GamepadMessage,
@@ -568,6 +595,8 @@ pub struct GamepadMessage {
     name: String,
     button_down_event_counter: BTreeMap<Button, usize>,
     button_up_event_counter: BTreeMap<Button, usize>,
+    // zenoh-gamepad renamed this field to `button_down` in June 2024
+    #[serde(alias = "button_down")]
     button_pressed: BTreeMap<Button, bool>,
     axis_state: BTreeMap<Axis, f32>,
     connected: bool,
@@ -776,33 +805,17 @@ fn controller_reader(sender: &mut Sender<InputMessage>) -> HopperResult<()> {
             gamepad_data.last_event_time = std::time::SystemTime::now().into();
             match gilrs_event.event {
                 gilrs::EventType::ButtonPressed(button, code) => {
+                    let button = steam_controller_button(code.into_u32()).unwrap_or(button.into());
                     *gamepad_data
                         .button_down_event_counter
-                        .entry(button.into())
+                        .entry(button)
                         .or_default() += 1;
-
-                    // hacky hack to support paddles on the steam controller
-                    match code.into_u32() {
-                        65873_u32 => {
-                            *gamepad_data
-                                .button_down_event_counter
-                                .entry(Button::RightPaddle)
-                                .or_default() += 1;
-                        }
-                        65872_u32 => {
-                            *gamepad_data
-                                .button_down_event_counter
-                                .entry(Button::LeftPaddle)
-                                .or_default() += 1;
-                        }
-                        // ignore others
-                        _ => (),
-                    }
                 }
-                gilrs::EventType::ButtonReleased(button, _) => {
+                gilrs::EventType::ButtonReleased(button, code) => {
+                    let button = steam_controller_button(code.into_u32()).unwrap_or(button.into());
                     *gamepad_data
                         .button_up_event_counter
-                        .entry(button.into())
+                        .entry(button)
                         .or_default() += 1;
                 }
                 gilrs::EventType::AxisChanged(axis, value, _) => {
@@ -882,5 +895,56 @@ fn controller_reader(sender: &mut Sender<InputMessage>) -> HopperResult<()> {
         }
 
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input_message_json(button_state_field: &str) -> String {
+        format!(
+            r#"{{"gamepads":{{"0":{{"name":"Steam Controller","connected":true,
+            "last_event_time":"2026-11-28T02:42:15.098458386Z",
+            "button_down_event_counter":{{"South":4}},"button_up_event_counter":{{"South":4}},
+            "{button_state_field}":{{"South":true,"East":false}},
+            "axis_state":{{"LeftStickX":0.0,"LeftStickY":0.0}}}}}},
+            "time":"2026-11-28T02:42:42.388185908Z"}}"#
+        )
+    }
+
+    #[test]
+    fn parses_current_zenoh_gamepad_message() {
+        let message: InputMessage =
+            serde_json::from_str(&input_message_json("button_down")).unwrap();
+        assert!(is_button_down(Button::South, &message.gamepads[&0]));
+        assert!(!is_button_down(Button::East, &message.gamepads[&0]));
+    }
+
+    #[test]
+    fn maps_steam_paddle_codes_from_old_and_new_kernels() {
+        assert_eq!(steam_controller_button(65872), Some(Button::LeftPaddle));
+        assert_eq!(steam_controller_button(65873), Some(Button::RightPaddle));
+        assert_eq!(steam_controller_button(66084), Some(Button::LeftPaddle));
+        assert_eq!(steam_controller_button(66085), Some(Button::RightPaddle));
+    }
+
+    #[test]
+    fn maps_steam_dpad_by_kernel_code() {
+        assert_eq!(steam_controller_button(66080), Some(Button::DPadUp));
+        assert_eq!(steam_controller_button(66081), Some(Button::DPadDown));
+        assert_eq!(steam_controller_button(66082), Some(Button::DPadLeft));
+        assert_eq!(steam_controller_button(66083), Some(Button::DPadRight));
+        // trackpad click that accompanies D-pad presses is ignored
+        assert_eq!(steam_controller_button(65825), Some(Button::Unknown));
+        // A keeps the gilrs mapping
+        assert_eq!(steam_controller_button(65840), None);
+    }
+
+    #[test]
+    fn parses_legacy_zenoh_gamepad_message() {
+        let message: InputMessage =
+            serde_json::from_str(&input_message_json("button_pressed")).unwrap();
+        assert!(is_button_down(Button::South, &message.gamepads[&0]));
     }
 }

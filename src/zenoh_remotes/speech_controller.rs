@@ -46,7 +46,7 @@ pub async fn start_speech_controller(
                         let say_msg = say_msg.map_err(HopperError::ZenohError)?;
                         let say_msg: String = say_msg.payload().try_to_string()?.into_owned();
                         info!("Received speech say command {}", say_msg);
-                        speech_service.say_azure(&say_msg).await?;
+                        speech_service.say_eleven_with_default_voice(&say_msg).await?;
                     }
                     say_astromech_msg = say_astromech_command_subscriber.recv_async() => {
                         let say_astromech_msg = say_astromech_msg.map_err(HopperError::ZenohError)?;

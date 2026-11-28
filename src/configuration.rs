@@ -1,6 +1,6 @@
 use config::Config;
 use serde::Deserialize;
-use std::{path::PathBuf, str};
+use std::{path::PathBuf, str, sync::Once};
 use tracing::*;
 use zenoh::config::Config as ZenohConfig;
 
@@ -27,7 +27,15 @@ pub fn get_configuration(config: &Option<PathBuf>) -> Result<HopperConfig, anyho
             .build()?
     };
 
-    Ok(settings.try_deserialize()?)
+    let config: HopperConfig = settings.try_deserialize()?;
+    if !config.tts_service_config.azure_api_key.is_empty() {
+        static WARN_DEPRECATED_KEY: Once = Once::new();
+        WARN_DEPRECATED_KEY.call_once(|| {
+            warn!("tts_service_config.azure_api_key is deprecated and ignored");
+        });
+    }
+
+    Ok(config)
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -49,6 +57,8 @@ pub struct BaseConfig {
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct TtsServiceConfig {
+    /// Deprecated and ignored. Accepted for compatibility with existing configurations.
+    #[serde(default)]
     pub azure_api_key: String,
     pub eleven_labs_api_key: String,
     pub cache_dir_path: Option<String>,
@@ -68,7 +78,7 @@ pub struct HopperOpenAiConfig {
 }
 
 fn default_imu_up_axis() -> [f32; 3] {
-    [0.0, 0.0, 1.0]
+    [0.0, 0.0, -1.0]
 }
 
 fn default_upside_down_angle_degrees() -> f32 {
@@ -85,7 +95,8 @@ fn default_imu_status_topic() -> String {
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct ImuConfig {
-    pub serial_port: String,
+    #[serde(rename = "serial_port")]
+    legacy_serial_port: Option<String>,
     /// unit vector pointing up in the IMU frame when the robot is upright
     #[serde(default = "default_imu_up_axis")]
     pub up_axis: [f32; 3],
@@ -97,6 +108,19 @@ pub struct ImuConfig {
     pub righted_angle_degrees: f32,
     #[serde(default = "default_imu_status_topic")]
     pub status_topic: String,
+}
+
+impl ImuConfig {
+    pub(crate) fn face_up_axis(&self) -> [f32; 3] {
+        if self.legacy_serial_port.as_deref() == Some("/dev/hopper_imu")
+            && self.up_axis == [0.0, 0.0, 1.0]
+        {
+            info!("Using the face IMU up axis (-Z) for the legacy IMU configuration");
+            default_imu_up_axis()
+        } else {
+            self.up_axis
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -165,35 +189,42 @@ mod tests {
 
     static DEFAULT_CONFIG: &str = include_str!("../config/settings.yaml");
 
+    fn deserialize_config(contents: &str) -> HopperConfig {
+        Config::builder()
+            .add_source(config::File::from_str(contents, config::FileFormat::Yaml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .unwrap()
+    }
+
     #[test]
     fn test_config() {
-        let builder = Config::builder()
-            .add_source(config::File::from_str(
-                DEFAULT_CONFIG,
-                config::FileFormat::Yaml,
-            ))
-            .build()
-            .unwrap();
-        builder.try_deserialize::<HopperConfig>().unwrap();
+        let config = deserialize_config(DEFAULT_CONFIG);
+        assert!(config.tts_service_config.azure_api_key.is_empty());
+    }
+
+    #[test]
+    fn test_config_with_legacy_tts_key() {
+        let legacy_config = DEFAULT_CONFIG.replace(
+            "tts_service_config:\n",
+            "tts_service_config:\n  azure_api_key: old-key\n",
+        );
+        let config = deserialize_config(&legacy_config);
+        assert_eq!(config.tts_service_config.azure_api_key, "old-key");
     }
 
     #[test]
     fn test_zenoh_config_endpoints() {
-        let hopper_config = Config::builder()
-            .add_source(config::File::from_str(
-                DEFAULT_CONFIG,
-                config::FileFormat::Yaml,
-            ))
-            .build()
-            .unwrap()
-            .try_deserialize::<HopperConfig>()
-            .unwrap();
-        let zenoh_config = hopper_config.zenoh.get_zenoh_config().unwrap();
+        let mut hopper_config = deserialize_config(DEFAULT_CONFIG);
+        assert!(hopper_config.zenoh.connect.is_empty());
+        let default_config = hopper_config.zenoh.get_zenoh_config().unwrap();
+        let listen = default_config.get_json("listen/endpoints").unwrap();
+        assert!(listen.contains("tcp/127.0.0.1:0"), "{listen}");
 
+        hopper_config.zenoh.connect = vec!["tcp/localhost:7447".parse().unwrap()];
+        let zenoh_config = hopper_config.zenoh.get_zenoh_config().unwrap();
         let connect = zenoh_config.get_json("connect/endpoints").unwrap();
-        assert!(connect.contains("tcp/homepi:7447"), "{connect}");
-        assert!(connect.contains("udp/dork:7448"), "{connect}");
-        let listen = zenoh_config.get_json("listen/endpoints").unwrap();
-        assert!(listen.contains("tcp/0.0.0.0:7447"), "{listen}");
+        assert!(connect.contains("tcp/localhost:7447"), "{connect}");
     }
 }

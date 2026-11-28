@@ -2,13 +2,11 @@ base:
   dynamixel_port: "/dev/dynamixel"
   face_port: "/dev/hopper_face"
 tts_service_config:
-  azure_api_key: ""
   eleven_labs_api_key: ""
   cache_dir_path: "/var/cache/hopper/audio_cache"
   audio_repository_path: "/etc/hopper/audio/"
 imu:
-  serial_port: "/dev/hopper_imu"
-  up_axis: [0.0, 0.0, 1.0]
+  up_axis: [0.0, 0.0, -1.0]
   upside_down_angle_degrees: 125.0
   righted_angle_degrees: 100.0
   status_topic: "hopper/status/imu"
@@ -18,13 +16,9 @@ lidar:
   point_cloud_topic: "hopper/lidar/point_cloud"
   start_state_on: false
 zenoh:
-  connect:
-    - "tcp/homepi:7447"
-    - "tcp/dork:7447"
-    - "udp/dork:7448"
+  connect: []
   listen:
-    - "tcp/0.0.0.0:7447"
-    - "udp/0.0.0.0:7448"
+    - "tcp/127.0.0.1:0"
 camera:
   id: 0
   image_topic: "hopper/camera/image"

@@ -1,13 +1,13 @@
 use anyhow::Context;
 use async_openai::{
     config::OpenAIConfig,
-    types::{
-        ChatCompletionMessageToolCall, ChatCompletionRequestAssistantMessageArgs,
-        ChatCompletionRequestMessage, ChatCompletionRequestSystemMessageArgs,
-        ChatCompletionRequestToolMessageArgs, ChatCompletionRequestUserMessageArgs,
-        ChatCompletionTool, ChatCompletionToolArgs, ChatCompletionToolChoiceOption,
-        ChatCompletionToolType, CreateChatCompletionRequest, CreateChatCompletionRequestArgs,
-        FunctionCall, FunctionObject, FunctionObjectArgs,
+    types::chat::{
+        ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
+        ChatCompletionRequestAssistantMessageArgs, ChatCompletionRequestMessage,
+        ChatCompletionRequestSystemMessageArgs, ChatCompletionRequestToolMessageArgs,
+        ChatCompletionRequestUserMessageArgs, ChatCompletionTool, ChatCompletionToolChoiceOption,
+        ChatCompletionTools, CreateChatCompletionRequest, CreateChatCompletionRequestArgs,
+        FunctionObject, FunctionObjectArgs, ReasoningEffort, ToolChoiceOptions,
     },
     Client,
 };
@@ -27,7 +27,7 @@ use crate::{
 pub struct OpenAiHistory {
     history: Vec<ChatCompletionRequestMessage>,
     functions: Vec<FunctionObject>,
-    tools: Vec<ChatCompletionTool>,
+    tools: Vec<ChatCompletionTools>,
     timestamp: chrono::DateTime<chrono::Utc>,
 }
 
@@ -67,7 +67,7 @@ pub trait ChatGptFunction: Send + Sync {
 #[derive(Clone)]
 pub struct ChatGptConversation {
     history: Vec<ChatCompletionRequestMessage>,
-    tools: Vec<ChatCompletionTool>,
+    tools: Vec<ChatCompletionTools>,
     temperature: Option<f32>,
     top_p: Option<f32>,
     model_name: String,
@@ -99,10 +99,9 @@ impl ChatGptConversation {
             .parameters(func.parameters_schema())
             .build()?;
 
-        let tool = ChatCompletionToolArgs::default()
-            .r#type(ChatCompletionToolType::Function)
-            .function(new_function)
-            .build()?;
+        let tool = ChatCompletionTools::Function(ChatCompletionTool {
+            function: new_function,
+        });
 
         self.tools.push(tool);
         self.function_table.insert(func.name(), func);
@@ -127,7 +126,10 @@ impl ChatGptConversation {
             .model(self.model_name.clone())
             .messages(self.history.clone())
             .tools(self.tools.clone())
-            .tool_choice(ChatCompletionToolChoiceOption::Auto);
+            .tool_choice(ChatCompletionToolChoiceOption::Mode(
+                ToolChoiceOptions::Auto,
+            ))
+            .reasoning_effort(ReasoningEffort::None);
 
         if let Some(temperature) = self.temperature {
             request_builder.temperature(temperature);
@@ -163,8 +165,7 @@ impl ChatGptConversation {
         let mut stream = client.chat().create_stream(request).await?;
 
         // use this table to collect function call info
-        let mut tool_call_map: HashMap<i32, async_openai::types::ChatCompletionMessageToolCall> =
-            HashMap::new();
+        let mut tool_call_map = HashMap::<u32, ChatCompletionMessageToolCall>::new();
         let mut response_content_buffer = String::new();
 
         let mut streamer = if stream_content_response {
@@ -197,23 +198,11 @@ impl ChatGptConversation {
             // and executes them afterwards
             if let Some(tool_calls) = &choice.delta.tool_calls {
                 for tool_call in tool_calls {
-                    let index = tool_call.index;
+                    let tool_call_ref = tool_call_map.entry(tool_call.index).or_default();
+                    if let Some(id) = &tool_call.id {
+                        tool_call_ref.id.push_str(id);
+                    }
                     if let Some(call) = &tool_call.function {
-                        let tool_call_ref = tool_call_map.entry(index).or_insert_with(|| {
-                            // default empty
-                            ChatCompletionMessageToolCall {
-                                id: String::new(),
-                                r#type: ChatCompletionToolType::Function,
-                                function: FunctionCall {
-                                    name: String::new(),
-                                    arguments: String::new(),
-                                },
-                            }
-                        });
-                        if let Some(id) = &tool_call.id {
-                            tool_call_ref.id.push_str(id);
-                        }
-
                         if let Some(name) = &call.name {
                             tool_call_ref.function.name.push_str(name);
                         }
@@ -240,16 +229,19 @@ impl ChatGptConversation {
         // add tool calls to history
         if !tool_calls.is_empty() {
             let tool_call_request = ChatCompletionRequestAssistantMessageArgs::default()
-                .tool_calls(tool_calls.clone())
+                .tool_calls(
+                    tool_calls
+                        .iter()
+                        .cloned()
+                        .map(ChatCompletionMessageToolCalls::Function)
+                        .collect::<Vec<_>>(),
+                )
                 .build()?
                 .into();
             self.history.push(tool_call_request);
         }
 
         for tool_call in tool_calls {
-            if !matches!(tool_call.r#type, ChatCompletionToolType::Function) {
-                tracing::error!("Tool call type is not function {:?}", tool_call.r#type);
-            }
             let name = tool_call.function.name.clone();
             let args = tool_call.function.arguments.clone();
             let id = tool_call.id;
@@ -270,7 +262,7 @@ impl ChatGptConversation {
 
         if !response_content_buffer.is_empty() {
             let added_response = ChatCompletionRequestAssistantMessageArgs::default()
-                .content(&response_content_buffer)
+                .content(response_content_buffer.as_str())
                 .build()?
                 .into();
 

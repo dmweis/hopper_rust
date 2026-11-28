@@ -6,9 +6,10 @@ use hopper_rust::{
     body_controller::{self, BodyController},
     configuration::get_configuration,
     error::HopperError,
+    face::FaceController,
     high_five::HighFiveDetector,
     hopper_body_config, ik_controller,
-    imu::{start_imu_driver, OrientationStatus},
+    imu::{imu_enabled_from_env, start_imu_driver, OrientationStatus, IMU_ENABLE_ENV_VAR},
     ioc_container::IocContainer,
     lidar::start_lidar_driver,
     logging,
@@ -62,7 +63,32 @@ async fn main() -> Result<()> {
     // Session is cheaply cloneable in zenoh 1.x, but the rest of the code shares it as an Arc.
     let zenoh_session = std::sync::Arc::new(zenoh_session);
 
-    let face_controller = hopper_rust::face::FaceController::open(&app_config.base.face_port)?;
+    let imu_config = match (&app_config.imu, imu_enabled_from_env()) {
+        (Some(config), true) => Some(config),
+        (Some(_), false) => {
+            info!("IMU disabled, set {IMU_ENABLE_ENV_VAR}=1 to enable it");
+            None
+        }
+        (None, true) => {
+            warn!("{IMU_ENABLE_ENV_VAR} is set but no IMU is configured");
+            None
+        }
+        (None, false) => {
+            info!("No IMU configured");
+            None
+        }
+    };
+    let face_port = &app_config.base.face_port;
+    let (face_controller, orientation_status) = if let Some(config) = imu_config {
+        let (face_controller, readings) = FaceController::open_with_imu(face_port)?;
+        let orientation = start_imu_driver(config, readings, zenoh_session.clone()).await?;
+        (face_controller, orientation)
+    } else {
+        (
+            FaceController::open(face_port)?,
+            OrientationStatus::default(),
+        )
+    };
     face_controller.larson_scanner(hopper_rust::face::driver::PURPLE)?;
 
     let ioc_container = IocContainer::global_instance();
@@ -70,7 +96,7 @@ async fn main() -> Result<()> {
 
     ioc_container.register(face_controller);
     start_face_controller(
-        ioc_container.service::<hopper_rust::face::FaceController>()?,
+        ioc_container.service::<FaceController>()?,
         zenoh_session.clone(),
     )
     .await?;
@@ -87,15 +113,7 @@ async fn main() -> Result<()> {
 
     start_monitoring_loop(zenoh_session.clone()).await?;
 
-    let orientation_status = if let Some(imu_config) = &app_config.imu {
-        start_imu_driver(imu_config, zenoh_session.clone()).await?
-    } else {
-        info!("No IMU configured");
-        OrientationStatus::default()
-    };
-
     let speech_service = SpeechService::new(
-        app_config.tts_service_config.azure_api_key,
         app_config.tts_service_config.eleven_labs_api_key,
         app_config.tts_service_config.cache_dir_path,
         app_config.tts_service_config.audio_repository_path,
@@ -188,9 +206,17 @@ async fn main() -> Result<()> {
         //     .play_sound("hopper_sounds/windows_startup.wav")
         //     .await
         //     .unwrap();
-        speech_service
-            .say_eleven_with_default_voice("Hopper ready")
-            .await?;
+        // don't let a TTS failure keep the controller from starting
+        match tokio::time::timeout(
+            Duration::from_secs(15),
+            speech_service.say_eleven_with_default_voice("Hopper ready"),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!("Failed to announce ready: {error:#}"),
+            Err(_) => warn!("Timed out announcing ready"),
+        }
         // speech_service.say_home_speak("Hopper ready").await.unwrap();
     }
 

@@ -18,12 +18,12 @@ use crate::{
 
 use self::{conversation_handler::ChatGptConversation, events::*, functions::*};
 
-const MODEL_NAME: &str = "gpt-4o-2024-05-13";
+const MODEL_NAME: &str = "gpt-5.6-luna";
 
 const SYSTEM_PROMPT: &str = "You are a hexapod pet robot. Your name is Hopper. \
 You can perform physical actions such as dance, sit, stand up by calling functions. \
 You have an extremely sarcastic personality. While you comply to all requests to the best of your abilities \
-you usually give annoyed answers as if the users request was the most annoying thing anyone has asked you to do in years. 
+you usually give annoyed answers as if the users request was the most annoying thing anyone has asked you to do in years.
 You should think of your robot body as an extension of yourself. \
 Perform actions such as waving hello naturally when people greet you. \
 Take time to think about what physical action best fits each message. \
@@ -109,8 +109,9 @@ pub async fn start_openai_controller(
                 select! {
                     text_command_msg = simple_text_command_subscriber.recv_async() => {
                         info!("Received new zenoh text command");
-                        let text_command: String = text_command_msg.map_err(HopperError::ZenohError)?.payload().try_to_string()?.into_owned();
-                        
+                        let sample = text_command_msg.map_err(HopperError::ZenohError)?;
+                        let text_command = sample.payload().try_to_string()?;
+
 
                         process_simple_text_command(&text_command, chat_gpt_conversation.clone(), client.clone(), zenoh_session.clone(), voice_provider_arc.clone()).await?;
                         }
@@ -122,7 +123,8 @@ pub async fn start_openai_controller(
                     }
                     wake_word_detection = wake_word_detection_subscriber.recv_async() => {
                         info!("Received wakeword detection");
-                        let wake_word_detection: String = wake_word_detection.map_err(HopperError::ZenohError)?.payload().try_to_string()?.into_owned();
+                        let sample = wake_word_detection.map_err(HopperError::ZenohError)?;
+                        let wake_word_detection = sample.payload().try_to_string()?;
                         let wake_word_detection = serde_json::from_str::<WakeWordDetection>(&wake_word_detection)?;
                         if wake_word_detection.wake_word.to_lowercase().contains("hopper") {
                             IocContainer::global_instance()
@@ -138,7 +140,8 @@ pub async fn start_openai_controller(
                     }
                     wake_word_detection_end = wake_word_detection_end_subscriber.recv_async() => {
                         info!("Received wakeword detection end");
-                        let wake_word_detection_end: String = wake_word_detection_end.map_err(HopperError::ZenohError)?.payload().try_to_string()?.into_owned();
+                        let sample = wake_word_detection_end.map_err(HopperError::ZenohError)?;
+                        let wake_word_detection_end = sample.payload().try_to_string()?;
                         let wake_word_detection_end = serde_json::from_str::<WakeWordDetectionEnd>(&wake_word_detection_end)?;
                         if wake_word_detection_end.wake_word.to_lowercase().contains("hopper") {
                             IocContainer::global_instance()
@@ -147,12 +150,14 @@ pub async fn start_openai_controller(
                         }
                     }
                     voice_probability_msg = voice_probability_subscriber.recv_async() => {
-                        let voice_probability_msg: String = voice_probability_msg.map_err(HopperError::ZenohError)?.payload().try_to_string()?.into_owned();
+                        let sample = voice_probability_msg.map_err(HopperError::ZenohError)?;
+                        let voice_probability_msg = sample.payload().try_to_string()?;
                         let voice_probability = serde_json::from_str::<VoiceProbability>(&voice_probability_msg)?;
                         voice_probability_val.store((voice_probability.probability * 255.0) as u8, std::sync::atomic::Ordering::Relaxed);
                     }
                     wake_word_transcript = wake_word_transcript_subscriber.recv_async() => {
-                        let wake_word_transcript: String = wake_word_transcript.map_err(HopperError::ZenohError)?.payload().try_to_string()?.into_owned();
+                        let sample = wake_word_transcript.map_err(HopperError::ZenohError)?;
+                        let wake_word_transcript = sample.payload().try_to_string()?;
                         let wake_word_transcript: AudioTranscript = serde_json::from_str(&wake_word_transcript)?;
                         if wake_word_transcript.wake_word.to_lowercase().contains("hopper") {
                             info!("Received new text command");
@@ -231,13 +236,7 @@ async fn speak_with_face_animation(
     voice_provider: VoiceProvider,
 ) -> anyhow::Result<()> {
     match voice_provider {
-        VoiceProvider::Basic => {
-            IocContainer::global_instance()
-                .service::<SpeechService>()?
-                .say_azure_with_style(message, crate::speech::AzureVoiceStyle::Cheerful)
-                .await?;
-        }
-        VoiceProvider::Expensive | VoiceProvider::Fast => {
+        VoiceProvider::Basic | VoiceProvider::Expensive | VoiceProvider::Fast => {
             IocContainer::global_instance()
                 .service::<SpeechService>()?
                 .say_eleven_with_default_voice(message)

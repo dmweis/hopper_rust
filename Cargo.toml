@@ -41,7 +41,7 @@ name = "remote_controller"
 required-features = ["visualizer"]
 
 [features]
-audio = ["rodio", "azure_tts"]
+audio = ["rodio"]
 default = ["visualizer", "audio", "gilrs"]
 visualizer = ["kiss3d", "gilrs"]
 
@@ -92,7 +92,6 @@ serde_yaml = "0.9.25"
 toml = "1.1"
 
 # other projects
-azure_tts = {git = "https://github.com/dmweis/azure_tts", branch = "main", optional = true}
 # dynamixel-driver = {branch = "main", git = "https://github.com/dmweis/dynamixel-driver"}
 dynamixel-driver = {branch = "clearing_fix_again", git = "https://github.com/dmweis/dynamixel-driver"}
 # dynamixel-driver = {path = "../dynamixel-driver"}
@@ -100,8 +99,7 @@ dynamixel-driver = {branch = "clearing_fix_again", git = "https://github.com/dmw
 rplidar_driver = {git = "https://github.com/dmweis/rplidar_driver", branch = "main"}
 
 # openai
-async-openai = {version = "0.18.3"}
-# async-openai = {git = "https://github.com/dmweis/async-openai", branch = "main"}
+async-openai = {version = "0.43", features = ["audio", "chat-completion"]}
 
 serialport = {version = "4.9", default-features = false}
 
