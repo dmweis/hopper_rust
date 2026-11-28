@@ -1,9 +1,12 @@
 use anyhow::{Context, Result};
 use clap::Parser;
+#[cfg(target_os = "linux")]
+use hopper_rust::camera::start_camera;
 use hopper_rust::{
     body_controller::{self, BodyController},
     configuration::get_configuration,
     error::HopperError,
+    face::FaceController,
     high_five::HighFiveDetector,
     hopper_body_config, ik_controller,
     imu::{imu_enabled_from_env, start_imu_driver, OrientationStatus, IMU_ENABLE_ENV_VAR},
@@ -26,8 +29,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-#[cfg(target_os = "linux")]
-use hopper_rust::camera::start_camera;
 use tracing::*;
 use zenoh::prelude::r#async::*;
 
@@ -63,7 +64,32 @@ async fn main() -> Result<()> {
         .map_err(HopperError::ZenohError)?
         .into_arc();
 
-    let face_controller = hopper_rust::face::FaceController::open(&app_config.base.face_port)?;
+    let imu_config = match (&app_config.imu, imu_enabled_from_env()) {
+        (Some(config), true) => Some(config),
+        (Some(_), false) => {
+            info!("IMU disabled, set {IMU_ENABLE_ENV_VAR}=1 to enable it");
+            None
+        }
+        (None, true) => {
+            warn!("{IMU_ENABLE_ENV_VAR} is set but no IMU is configured");
+            None
+        }
+        (None, false) => {
+            info!("No IMU configured");
+            None
+        }
+    };
+    let face_port = &app_config.base.face_port;
+    let (face_controller, orientation_status) = if let Some(config) = imu_config {
+        let (face_controller, readings) = FaceController::open_with_imu(face_port)?;
+        let orientation = start_imu_driver(config, readings, zenoh_session.clone()).await?;
+        (face_controller, orientation)
+    } else {
+        (
+            FaceController::open(face_port)?,
+            OrientationStatus::default(),
+        )
+    };
     face_controller.larson_scanner(hopper_rust::face::driver::PURPLE)?;
 
     let ioc_container = IocContainer::global_instance();
@@ -71,7 +97,7 @@ async fn main() -> Result<()> {
 
     ioc_container.register(face_controller);
     start_face_controller(
-        ioc_container.service::<hopper_rust::face::FaceController>()?,
+        ioc_container.service::<FaceController>()?,
         zenoh_session.clone(),
     )
     .await?;
@@ -87,23 +113,6 @@ async fn main() -> Result<()> {
     ioc_container.register(lidar_service_controller);
 
     start_monitoring_loop(zenoh_session.clone()).await?;
-
-    // the IMU is opt in, see IMU_ENABLE_ENV_VAR
-    let orientation_status = match (&app_config.imu, imu_enabled_from_env()) {
-        (Some(imu_config), true) => start_imu_driver(imu_config, zenoh_session.clone()).await?,
-        (Some(_), false) => {
-            info!("IMU disabled, set {IMU_ENABLE_ENV_VAR}=1 to enable it");
-            OrientationStatus::default()
-        }
-        (None, true) => {
-            warn!("{IMU_ENABLE_ENV_VAR} is set but no IMU is configured");
-            OrientationStatus::default()
-        }
-        (None, false) => {
-            info!("No IMU configured");
-            OrientationStatus::default()
-        }
-    };
 
     let speech_service = SpeechService::new(
         app_config.tts_service_config.eleven_labs_api_key,
