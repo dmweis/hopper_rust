@@ -61,7 +61,7 @@ pub struct ImuCalibration {
 }
 
 impl ImuReading {
-    fn from_packet(packet: &[u8]) -> Option<Self> {
+    pub(crate) fn from_packet(packet: &[u8]) -> Option<Self> {
         let mut fields = std::str::from_utf8(packet).ok()?.split(',');
         let mut measurements = [0.0_f32; 10];
         for value in &mut measurements {
@@ -109,7 +109,8 @@ impl ImuReading {
         })
     }
 
-    fn up_in_sensor_frame(&self) -> Vector3<f32> {
+    /// World up direction in the IMU frame, from the fused orientation
+    pub(crate) fn up_in_sensor_frame(&self) -> Vector3<f32> {
         let ImuQuaternion { x, y, z, w } = self.orientation;
         let orientation = UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z));
         orientation.inverse_transform_vector(&Vector3::z())

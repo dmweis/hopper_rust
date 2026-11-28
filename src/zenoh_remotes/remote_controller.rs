@@ -11,7 +11,7 @@ use crate::motion_controller::walking::{
     FAST_STEP_TIME,
 };
 use crate::motion_controller::{self, SingleLegCommand};
-use crate::navigation::{Navigation, NavigationPhase, NavigationUpdate};
+use crate::navigation::{Navigation, NavigationPhase, NavigationUpdate, PlanReply};
 use crate::sensors::Sensors;
 use crate::speech::SpeechService;
 use crate::web::protocol::{ControlStatus, Driver, DRIVE_TIMEOUT_MS};
@@ -144,6 +144,8 @@ pub async fn simple_zenoh_controller(
         .await?;
 
     let motion_status = motion_controller.status_receiver();
+    // plans come back from the mapping service while the loop keeps ticking
+    let (plan_sender, mut plan_replies) = tokio::sync::mpsc::channel::<PlanReply>(4);
     let mut web_watchdog = tokio::time::interval(Duration::from_millis(50));
     web_watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -188,6 +190,7 @@ pub async fn simple_zenoh_controller(
                         motion_controller.clear_single_leg_command();
                         motion_controller.set_transformation(gamepad_controller.neutral_translation(), Default::default());
                     }
+                    request_plan(&mut gamepad_controller.navigation, mapping.as_ref(), &plan_sender, now);
                 } else {
                     gamepad_controller.stop_navigation(motion_controller);
                     if gamepad_controller.handle_web_command(command, motion_controller) {
@@ -212,6 +215,12 @@ pub async fn simple_zenoh_controller(
                         Some(NavigationUpdate::Stop) => motion_controller.set_command(MoveCommand::default()),
                         None => {}
                     }
+                    request_plan(&mut gamepad_controller.navigation, mapping.as_ref(), &plan_sender, now);
+                }
+            }
+            Some(reply) = plan_replies.recv() => {
+                if let Some(NavigationUpdate::Stop) = gamepad_controller.navigation.plan_reply(reply) {
+                    motion_controller.set_command(MoveCommand::default());
                 }
             }
             gamepad_message = gamepad_subscriber.recv_async() => {
@@ -256,6 +265,35 @@ pub async fn simple_zenoh_controller(
     }
     info!("Exiting control loop");
     Ok(())
+}
+
+/// Send the plan query navigation wants, if any. The reply comes back through `replies`.
+fn request_plan(
+    navigation: &mut Navigation,
+    mapping: Option<&MappingClient>,
+    replies: &tokio::sync::mpsc::Sender<PlanReply>,
+    now: Instant,
+) {
+    let Some(query) = navigation.plan_request(now) else {
+        return;
+    };
+    let replies = replies.clone();
+    let mapping = mapping.cloned();
+    tokio::spawn(async move {
+        let result = match mapping {
+            Some(mapping) => mapping.plan(&query.request).await,
+            None => Err(crate::mapping_client::MappingError {
+                code: "unreachable".to_owned(),
+                message: "the mapping client is disabled".to_owned(),
+            }),
+        };
+        let _ = replies
+            .send(PlanReply {
+                id: query.id,
+                result,
+            })
+            .await;
+    });
 }
 
 /// Waits for face tracking to move the head, or forever once face tracking is gone

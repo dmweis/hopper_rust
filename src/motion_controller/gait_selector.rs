@@ -59,6 +59,15 @@ impl GaitSelector {
         self.phase.is_active() || self.phoenix.is_active()
     }
 
+    /// Feet on the ground of the engine running the current gait, in `LegPositions::as_legs` order
+    pub fn grounded_legs(&self) -> [bool; 6] {
+        if self.gait.is_phoenix() {
+            self.phoenix.lifted_legs().map(|lifted| !lifted)
+        } else {
+            self.phase.grounded_legs()
+        }
+    }
+
     pub fn set_config(&mut self, config: GaitConfig) {
         self.phase.set_config(config);
         self.phoenix.set_config(config);

@@ -3,7 +3,9 @@ use crate::high_five::HighFiveDetector;
 use crate::{configuration::LidarConfig, error::HopperError};
 use prost::Message;
 use prost_types::Timestamp;
-use rplidar_driver::{utils::sort_scan, RplidarDevice, RposError, ScanOptions, ScanPoint};
+use rplidar_driver::{
+    utils::sort_scan, RplidarDevice, RplidarDriver, RposError, ScanOptions, ScanPoint,
+};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -184,44 +186,60 @@ fn start_lidar_driver_internal(
     Ok((scan_receiver, lidar_service_controller))
 }
 
+/// Time for the LiDAR core to act on a stop request before the port is closed
+const STOP_SETTLE_TIME: Duration = Duration::from_millis(50);
+
 fn lidar_loop(
     port: &str,
     scan_sender: Sender<CapturedScan>,
     lidar_service_controller: LidarServiceController,
 ) -> anyhow::Result<()> {
-    let mut lidar = RplidarDevice::open_port(port)?;
-    // start with this flag opposite of desired so that we set the lidar to correct start
-    let mut lidar_running = !lidar_service_controller.is_active();
+    // A scan started by an earlier run, or before an error, keeps the core streaming.
+    // Stop it and close the port, which drops whatever it already sent.
+    stop_lidar(RplidarDevice::open_port(port)?)?;
     loop {
-        match lidar_service_controller.is_active() {
-            true => {
-                if !lidar_running {
-                    lidar.start_motor()?;
-                    let scan_options = ScanOptions::with_mode(2);
-                    let _ = lidar.start_scan_with_options(&scan_options)?;
-                    lidar_running = true;
-                }
-                match lidar.grab_scan() {
-                    Ok(scan) => {
-                        scan_sender.blocking_send((SystemTime::now(), scan))?;
-                    }
-                    Err(err) => match err {
-                        RposError::OperationTimeout => continue,
-                        _ => {
-                            error!("Lidar failed with: {:?}", err);
-                            return Err(err.into());
-                        }
-                    },
-                }
-            }
-            false => match lidar_running {
-                true => {
-                    info!("Stopping lidar");
-                    lidar.stop_motor()?;
-                    lidar_running = false;
-                }
-                false => thread::sleep(std::time::Duration::from_millis(500)),
-            },
+        if lidar_service_controller.is_active() {
+            scan_session(port, &scan_sender, &lidar_service_controller)?;
+        } else {
+            thread::sleep(Duration::from_millis(500));
         }
     }
+}
+
+/// Scan until the LiDAR is turned off
+///
+/// Every session opens the port again. The driver's decoder stays in streaming mode
+/// after a scan, so starting a second scan on the same device read the replies to its
+/// scan mode queries as scan data and failed with "answer type mismatch".
+fn scan_session(
+    port: &str,
+    scan_sender: &Sender<CapturedScan>,
+    lidar_service_controller: &LidarServiceController,
+) -> anyhow::Result<()> {
+    let mut lidar = RplidarDevice::open_port(port)?;
+    info!("Starting lidar");
+    lidar.start_motor()?;
+    let scan_options = ScanOptions::with_mode(2);
+    let _ = lidar.start_scan_with_options(&scan_options)?;
+    while lidar_service_controller.is_active() {
+        match lidar.grab_scan() {
+            Ok(scan) => {
+                scan_sender.blocking_send((SystemTime::now(), scan))?;
+            }
+            Err(RposError::OperationTimeout) => continue,
+            Err(err) => {
+                error!("Lidar failed with: {:?}", err);
+                return Err(err.into());
+            }
+        }
+    }
+    info!("Stopping lidar");
+    stop_lidar(lidar)
+}
+
+/// Stop the motor and the scan, then close the port
+fn stop_lidar(mut lidar: Box<dyn RplidarDriver>) -> anyhow::Result<()> {
+    lidar.stop()?;
+    thread::sleep(STOP_SETTLE_TIME);
+    Ok(())
 }

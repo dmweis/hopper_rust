@@ -10,6 +10,10 @@ imu:
   upside_down_angle_degrees: 125.0
   righted_angle_degrees: 100.0
   status_topic: "hopper/status/imu"
+  # Hopper's forward direction in the IMU frame, for roll and pitch. Not verified yet.
+  forward_axis: [1.0, 0.0, 0.0]
+  # 1 or -1, flips the IMU yaw rate if it turns out to be clockwise
+  yaw_sign: 1.0
 lidar:
   serial_port: "/dev/rplidar"
   state_topic: "hopper/lidar/state"
@@ -33,3 +37,9 @@ web:
 mapping:
   enabled: true
   prefix: "hopper/lidar/mapping/v1"
+odometry:
+  enabled: true
+  topic: "hopper/odometry/v1"
+  rate_hz: 25.0
+  # lowest BNO055 gyro calibration (0-3) for IMU yaw, gait yaw below it
+  min_gyro_calibration: 2

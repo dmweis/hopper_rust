@@ -53,6 +53,48 @@ pub struct HopperConfig {
     /// Missing from older settings files, so it falls back to the defaults
     #[serde(default)]
     pub mapping: MappingConfig,
+    /// Missing from older settings files, so it falls back to the defaults
+    #[serde(default)]
+    pub odometry: OdometryConfig,
+}
+
+fn default_odometry_topic() -> String {
+    "hopper/odometry/v1".to_string()
+}
+
+fn default_odometry_rate_hz() -> f64 {
+    25.0
+}
+
+fn default_odometry_min_gyro_calibration() -> u8 {
+    2
+}
+
+/// Dead reckoned body pose for the mapping service, see [`crate::odometry`]
+#[derive(Deserialize, Debug, Clone)]
+pub struct OdometryConfig {
+    #[serde(default = "default_web_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_odometry_topic")]
+    pub topic: String,
+    /// Messages per second, 20 to 30 is what the mapping service expects
+    #[serde(default = "default_odometry_rate_hz")]
+    pub rate_hz: f64,
+    /// Lowest BNO055 gyro calibration status (0 to 3) for taking yaw from the IMU.
+    /// Below it yaw comes from the gait.
+    #[serde(default = "default_odometry_min_gyro_calibration")]
+    pub min_gyro_calibration: u8,
+}
+
+impl Default for OdometryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            topic: default_odometry_topic(),
+            rate_hz: default_odometry_rate_hz(),
+            min_gyro_calibration: default_odometry_min_gyro_calibration(),
+        }
+    }
 }
 
 fn default_mapping_prefix() -> String {
@@ -145,6 +187,14 @@ fn default_righted_angle_degrees() -> f32 {
     100.0
 }
 
+fn default_imu_forward_axis() -> [f32; 3] {
+    [1.0, 0.0, 0.0]
+}
+
+fn default_imu_yaw_sign() -> f32 {
+    1.0
+}
+
 fn default_imu_status_topic() -> String {
     "hopper/status/imu".to_string()
 }
@@ -164,6 +214,16 @@ pub struct ImuConfig {
     pub righted_angle_degrees: f32,
     #[serde(default = "default_imu_status_topic")]
     pub status_topic: String,
+    /// Direction of Hopper's forward (+X) in the IMU frame. Only roll and pitch use it.
+    /// Not verified on the robot.
+    #[serde(default = "default_imu_forward_axis")]
+    pub forward_axis: [f32; 3],
+    /// Flips the IMU yaw rate if it turns out to run clockwise. 1 or -1.
+    ///
+    /// The yaw rate is the gyro rate around the measured up direction, which is counterclockwise
+    /// whatever the mounting, so this should stay 1. Nobody has checked it on the robot yet.
+    #[serde(default = "default_imu_yaw_sign")]
+    pub yaw_sign: f32,
 }
 
 impl ImuConfig {
@@ -258,6 +318,20 @@ mod tests {
     fn test_config() {
         let config = deserialize_config(DEFAULT_CONFIG);
         assert!(config.tts_service_config.azure_api_key.is_empty());
+    }
+
+    #[test]
+    fn odometry_defaults_without_a_section() {
+        let config = deserialize_config(DEFAULT_CONFIG);
+        assert_eq!(config.odometry.topic, "hopper/odometry/v1");
+        let without = DEFAULT_CONFIG.split("odometry:").next().unwrap().to_owned();
+        let config = deserialize_config(&without);
+        assert!(config.odometry.enabled);
+        assert_eq!(config.odometry.topic, "hopper/odometry/v1");
+        assert_eq!(config.odometry.rate_hz, 25.0);
+        let imu = config.imu.unwrap();
+        assert_eq!(imu.forward_axis, [1.0, 0.0, 0.0]);
+        assert_eq!(imu.yaw_sign, 1.0);
     }
 
     #[test]

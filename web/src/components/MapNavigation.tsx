@@ -4,10 +4,12 @@ import type { MapPoint, MappingPose, NavigationMap, NavigationPhase, Status } fr
 import { MapCanvas } from "./MapCanvas";
 
 const KEEPALIVE_MS = 200;
-const MAX_DISTANCE_M = 3;
+/** sanity bound, the planner decides what's reachable */
+const MAX_DISTANCE_M = 30;
 
 const PHASE_MESSAGE: Record<NavigationPhase, string> = {
   idle: "",
+  planning: "Planning a path…",
   walking: "Walking to destination…",
   waiting_for_clearance: "Waiting for a clear way toward the destination…",
   arrived: "Destination reached.",
@@ -16,11 +18,15 @@ const PHASE_MESSAGE: Record<NavigationPhase, string> = {
   stopped: "Navigation stopped.",
   tracking_unavailable: "Stopped. Fresh localization and LiDAR clearance are required.",
   robot_busy: "Navigation needs Hopper standing, with manual controls and high fives off.",
-  goal_out_of_range: "Choose a destination within 3 m of Hopper.",
+  goal_out_of_range: `Choose a destination within ${MAX_DISTANCE_M} m of Hopper.`,
+  no_path: "Stopped. There’s no known way to the destination.",
+  goal_blocked: "Stopped. The destination is blocked. Choose a point in open space.",
+  goal_outside_map: "Choose a destination inside the map.",
+  planner_unavailable: "Stopped. The mapping service didn’t send a path. Is it up to date?",
 };
 
 function moving(phase: NavigationPhase) {
-  return phase === "walking" || phase === "waiting_for_clearance";
+  return phase === "planning" || phase === "walking" || phase === "waiting_for_clearance";
 }
 
 function matchesMap(target: NavigationMap | null | undefined, map: NavigationMap | null) {
@@ -126,7 +132,10 @@ export function MapNavigation({ points, mapCurrent, pose, status, mappingBusy }:
   let message = "Localize on a saved map to choose a destination.";
   if (!connected) message = "Waiting for a connection to Hopper.";
   else if (pending !== null) message = "Starting navigation…";
-  else if (active || (confirmedTarget && nav.phase !== "idle" && !selectionOnMap)) message = PHASE_MESSAGE[nav.phase];
+  else if (active || (confirmedTarget && nav.phase !== "idle" && !selectionOnMap)) {
+    message = PHASE_MESSAGE[nav.phase];
+    if (active && nav.plan?.goal_adjusted) message += " The destination was moved to the nearest open spot.";
+  }
   else if (map && !status.motion.navigation_ready) message = "Stand Hopper from the Drive tab to navigate.";
   else if (map && status.high_fives_active) message = "Turn off high fives to navigate.";
   else if (map && pose?.status === "accepted" && !pose.navigation) message = "Update the mapping service to enable navigation.";
@@ -141,6 +150,7 @@ export function MapNavigation({ points, mapCurrent, pose, status, mappingBusy }:
         pose={robot ?? null}
         stale={pose == null || pose.pose_stale}
         target={active ? confirmedTarget : selectionOnMap ?? confirmedTarget}
+        path={confirmedTarget && (active || !selectionOnMap) ? nav.plan?.path ?? null : null}
         onPick={canPick && map ? (point) => select({ ...map, ...point }) : undefined}
       />
       <div class="map-navigation">

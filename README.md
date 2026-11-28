@@ -76,6 +76,16 @@ with `imu.serial_port: /dev/hopper_imu` and the old `[0.0, 0.0, 1.0]` axis
 automatically use the face default. To configure a different mounting, remove
 the old `imu.serial_port` setting and set `imu.up_axis` explicitly.
 
+## Odometry
+
+Hopper publishes a dead reckoned body pose on `hopper/odometry/v1` (`odometry.topic`) at 25 Hz
+for the LiDAR mapping service. Translation comes from the motion of the feet the gait keeps on the
+ground, which is only a rough guess. Yaw integrates the face IMU's gyro around the measured up
+direction while its gyro calibration is at least `odometry.min_gyro_calibration`, and the gait's
+turning otherwise. `yaw_source` says which one it is. That needs the IMU enabled with
+`HOPPER_ENABLE_IMU=1`. `imu.forward_axis` (for roll and pitch) and `imu.yaw_sign` haven't been
+checked on the robot yet: turning left should make `pose.yaw_rad` grow.
+
 ## Face tracking
 
 With face tracking on (the switch on the web interface's Actions page), Hopper turns and tilts its body to look at the nearest face it sees with the camera.
@@ -123,7 +133,7 @@ On an iPhone, *Add to Home Screen* gives it a full screen app.
   Start mapping, save the map under a name, localize against a saved map, and delete maps. The page draws the map and where Hopper is in it.
   Localizing searches the whole map for Hopper by default. Turn that off to enter a starting position instead.
   Leaving a mapping run with unsaved points asks first. After the mapping service restarts, it localizes against the last map again.
-  **Walk to a destination** by localizing on a saved map, standing Hopper up, and turning high fives off. Tap a point within 3 m, then select **Walk**. Use **Stop** to end the move.
+  **Walk to a destination** by localizing on a saved map, standing Hopper up, and turning high fives off. Tap a point up to 30 m away, then select **Walk**. Hopper follows the path the mapping service plans (drawn dashed on the map), asks for a new one every couple of seconds and walks around obstacles without turning. Use **Stop** to end the move.
   **Recordings** records raw LiDAR scans in the mapping service's HPLIDAR format for replaying offline, plus the computed poses while mapping or localizing. Recordings can be downloaded or deleted from the page.
 
 Map navigation requires both Hopper and the LiDAR mapping service to support local clearance. Hopper holds its heading and walks slowly toward the marker. It tries nearby headings up to 60° either side of the target when an obstacle blocks the direct route. If none has at least 15 cm of clearance, Hopper waits for a clear heading. It ends the attempt after eight seconds without progress and considers a destination reached within 15 cm.

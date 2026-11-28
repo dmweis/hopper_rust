@@ -2,6 +2,7 @@ mod choreographer;
 pub mod folding;
 pub mod gait;
 mod gait_selector;
+pub mod leg_odometry;
 pub mod phoenix;
 pub mod stance;
 pub mod walking;
@@ -40,6 +41,7 @@ use choreographer::Choreographer;
 use folding::FoldingManager;
 use gait::{GaitConfig, GaitType};
 use gait_selector::GaitSelector;
+use leg_odometry::{GaitOdometry, LegOdometry};
 use walking::*;
 
 pub use choreographer::{DanceMove, LiftedLeg};
@@ -80,6 +82,7 @@ pub struct MotionController {
     blocking_command_sender: mpsc::Sender<BlockingCommand>,
     command: MotionControllerCommand,
     status_receiver: watch::Receiver<MotionStatus>,
+    odometry_receiver: watch::Receiver<GaitOdometry>,
     _handle: JoinHandle<anyhow::Result<()>>,
 }
 
@@ -106,6 +109,7 @@ impl MotionController {
             status_sender,
         )
         .await?;
+        let odometry_receiver = motion_controller_loop.odometry_sender.subscribe();
 
         let handle = spawn(motion_controller_loop.run());
         Ok(MotionController {
@@ -113,8 +117,14 @@ impl MotionController {
             blocking_command_sender,
             command,
             status_receiver,
+            odometry_receiver,
             _handle: handle,
         })
+    }
+
+    /// Body motion the gait executed, updated every control loop tick
+    pub fn gait_odometry(&self) -> watch::Receiver<GaitOdometry> {
+        self.odometry_receiver.clone()
     }
 
     /// Body state, voltage and loop rate reported by the control loop
@@ -336,6 +346,8 @@ struct MotionControllerLoop {
     status_sender: watch::Sender<MotionStatus>,
     last_voltage: Option<f32>,
     last_loop_rate: Option<f32>,
+    leg_odometry: LegOdometry,
+    odometry_sender: watch::Sender<GaitOdometry>,
 }
 
 impl MotionControllerLoop {
@@ -380,6 +392,8 @@ impl MotionControllerLoop {
             status_sender,
             last_voltage: None,
             last_loop_rate: None,
+            leg_odometry: LegOdometry::default(),
+            odometry_sender: watch::Sender::new(GaitOdometry::default()),
         })
     }
 
@@ -853,6 +867,7 @@ impl MotionControllerLoop {
                         &self.last_tripod,
                         self.command.move_command,
                     );
+                    let grounded = leg_mask(!self.last_tripod.as_flag());
                     for new_pose in TimedStepIterator::step(
                         self.last_written_pose,
                         target,
@@ -864,6 +879,7 @@ impl MotionControllerLoop {
                     ) {
                         self.shift_transformation();
                         self.ik_controller.move_to_positions(&new_pose).await?;
+                        self.record_motion(&new_pose, grounded, true);
                         self.last_written_pose = new_pose;
                         self.control_loop_rate_tracker.tick();
                         interval.tick().await;
@@ -890,7 +906,10 @@ impl MotionControllerLoop {
                     self.settling_after_gait = settling;
                     if self.last_written_pose != pose {
                         self.ik_controller.move_to_positions(&pose).await?;
+                        self.record_motion(&pose, [true; 6], false);
                         self.last_written_pose = pose;
+                    } else if self.leg_odometry.pose().walking {
+                        self.record_motion(&pose, [true; 6], false);
                     }
                     // dances start from the idle pose
                     let dance_move = if self.settling_after_gait {
@@ -910,6 +929,10 @@ impl MotionControllerLoop {
                     interval.tick().await;
                 }
             } else {
+                if self.leg_odometry.pose().walking {
+                    self.leg_odometry.set_walking(false);
+                    self.odometry_sender.send_replace(self.leg_odometry.pose());
+                }
                 // sleep if not standing
                 self.control_loop_rate_tracker.tick();
                 interval.tick().await;
@@ -920,6 +943,15 @@ impl MotionControllerLoop {
             }
         }
         Ok(())
+    }
+
+    /// Integrate the body motion from the last written pose to `new_pose`
+    /// and share it with [`MotionController::gait_odometry`]
+    fn record_motion(&mut self, new_pose: &LegPositions, grounded: [bool; 6], walking: bool) {
+        self.leg_odometry
+            .step(&self.last_written_pose, new_pose, grounded);
+        self.leg_odometry.set_walking(walking);
+        self.odometry_sender.send_replace(self.leg_odometry.pose());
     }
 
     /// Share the current state with [`MotionController::status_receiver`]
@@ -961,10 +993,14 @@ impl MotionControllerLoop {
         self.last_gait_tick = Instant::now();
 
         self.shift_transformation();
+        let grounded_before = self.gait_engine.grounded_legs();
         let new_pose =
             self.gait_engine
                 .tick(dt, &self.transformed_relaxed(), &self.command.move_command);
         self.ik_controller.move_to_positions(&new_pose).await?;
+        let grounded_after = self.gait_engine.grounded_legs();
+        let grounded = leg_odometry::grounded_through(grounded_before, grounded_after);
+        self.record_motion(&new_pose, grounded, self.gait_engine.is_active());
         self.last_written_pose = new_pose;
         self.control_loop_rate_tracker.tick();
 
@@ -1031,7 +1067,19 @@ impl MotionControllerLoop {
     }
 }
 
-/// Fail with [`HopperError::ServoBusTimeout`] if `future` takes longer than `duration`
+/// Which legs are in `legs`, in `LegPositions::as_legs` order
+pub(crate) fn leg_mask(legs: LegFlags) -> [bool; 6] {
+    [
+        LegFlags::LEFT_FRONT,
+        LegFlags::RIGHT_FRONT,
+        LegFlags::LEFT_MIDDLE,
+        LegFlags::RIGHT_MIDDLE,
+        LegFlags::LEFT_REAR,
+        LegFlags::RIGHT_REAR,
+    ]
+    .map(|leg| legs.contains(leg))
+}
+
 /// Pose to write while standing still
 ///
 /// Normally the transformed relaxed pose right away, it only changes as fast as
@@ -1050,6 +1098,7 @@ fn idle_pose(
     (pose, pose != *target)
 }
 
+/// Fail with [`HopperError::ServoBusTimeout`] if `future` takes longer than `duration`
 async fn with_timeout<T>(
     duration: Duration,
     future: impl std::future::Future<Output = HopperResult<T>>,
@@ -1149,6 +1198,27 @@ mod tests {
         })
         .await;
         assert!(matches!(result, Err(HopperError::GenericIkError)));
+    }
+
+    #[test]
+    fn leg_mask_follows_as_legs_order() {
+        let positions = *stance::relaxed_stance();
+        let lrl = positions.selected_legs(LegFlags::LRL_TRIPOD);
+        let masked: Vec<_> = positions
+            .as_legs()
+            .into_iter()
+            .zip(leg_mask(LegFlags::LRL_TRIPOD))
+            .filter(|(_, selected)| *selected)
+            .map(|(position, _)| position)
+            .collect();
+        assert_eq!(masked.len(), 3);
+        for position in masked {
+            assert!(lrl.contains(&position));
+        }
+        assert_eq!(
+            leg_mask(!LegFlags::LRL_TRIPOD),
+            leg_mask(LegFlags::RLR_TRIPOD)
+        );
     }
 
     #[test]

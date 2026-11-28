@@ -115,7 +115,7 @@ const state = {
     fast_walking: false,
     height_offset_m: 0,
     driver: "idle",
-    navigation: { phase: "idle", target: null },
+    navigation: { phase: "idle", target: null, plan: null },
     compliance_slope: 64,
     motor_speed: 1023,
   },
@@ -421,7 +421,14 @@ server.on("connection", (socket) => {
         const phase = mapperStatus().tracking === "tracking" && target.map_id === mapper.map_id
           && target.tracker_generation === mapper.generation && target.service_instance_id === mapper.instance
           ? "walking" : "tracking_unavailable";
-        state.control.navigation = { phase, target };
+        // a straight path with a waypoint halfway, like a planner would send
+        const start = mapper.last_pose ?? { x_m: 1, y_m: 0 };
+        const middle = { x_m: (start.x_m + target.x_m) / 2, y_m: (start.y_m + target.y_m) / 2 };
+        const path = [{ x_m: start.x_m, y_m: start.y_m }, middle, { x_m: target.x_m, y_m: target.y_m }];
+        const plan = phase === "walking"
+          ? { path, goal: path[2], goal_adjusted: false, length_m: Math.hypot(target.x_m - start.x_m, target.y_m - start.y_m) }
+          : null;
+        state.control.navigation = { phase, target, plan };
         if (phase === "walking") {
           navigationOwner = socket;
           navigationHeartbeat = Date.now();

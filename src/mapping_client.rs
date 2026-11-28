@@ -25,6 +25,8 @@ use zenoh::{bytes::Encoding, handlers::RingChannel, sample::SampleKind, Session}
 
 /// Building the search grid for a large map takes a while on the Raspberry Pi
 const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Plans should take ~50 ms. Navigation asks again rather than wait for a slow one.
+const PLAN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A command for the mapping service, see its README for details
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130,6 +132,36 @@ pub struct MapPose {
     pub x_m: f64,
     pub y_m: f64,
     pub yaw_rad: f64,
+}
+
+/// A point in the map frame
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MapPoint {
+    pub x_m: f64,
+    pub y_m: f64,
+}
+
+/// `plan` query: a path from the mapper's latest accepted pose to `goal`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanRequest {
+    pub goal: MapPoint,
+    pub map_id: String,
+    pub tracker_generation: u64,
+}
+
+/// Path for a [`PlanRequest`], in the map frame of the LiDAR origin
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    pub map_id: String,
+    pub tracker_generation: u64,
+    pub start: MapPoint,
+    /// Where the path ends. Not the requested goal when `goal_adjusted` is set.
+    pub goal: MapPoint,
+    /// The goal was moved to the nearest reachable free cell
+    pub goal_adjusted: bool,
+    /// From the start to the goal, line of sight waypoints at most 0.5 m apart
+    pub path: Vec<MapPoint>,
+    pub length_m: f64,
 }
 
 /// Error the mapping service replied with
@@ -356,6 +388,19 @@ impl MappingClient {
         )
     }
 
+    /// Plan a path to the request's goal. Errors carry the service's codes, like `no_path`.
+    pub async fn plan(&self, request: &PlanRequest) -> Result<Plan, MappingError> {
+        let payload = serde_json::to_string(request)
+            .map_err(|error| MappingError::unreachable(error.into()))?;
+        let (_, bytes) = self
+            .query_raw_with_timeout("plan", Some(payload), PLAN_TIMEOUT)
+            .await
+            .map_err(MappingError::unreachable)?;
+        let reply: Value = serde_json::from_slice(&bytes)
+            .map_err(|error| MappingError::unreachable(error.into()))?;
+        parse_plan_reply(reply)
+    }
+
     async fn query(&self, suffix: &str, payload: Option<String>) -> anyhow::Result<Value> {
         let (_, bytes) = self.query_raw(suffix, payload).await?;
         serde_json::from_slice(&bytes).context("parsing the mapping service reply")
@@ -366,8 +411,18 @@ impl MappingClient {
         suffix: &str,
         payload: Option<String>,
     ) -> anyhow::Result<(Encoding, Vec<u8>)> {
+        self.query_raw_with_timeout(suffix, payload, QUERY_TIMEOUT)
+            .await
+    }
+
+    async fn query_raw_with_timeout(
+        &self,
+        suffix: &str,
+        payload: Option<String>,
+        timeout: Duration,
+    ) -> anyhow::Result<(Encoding, Vec<u8>)> {
         let key = format!("{}/{suffix}", self.prefix);
-        let mut get = self.session.get(&key).timeout(QUERY_TIMEOUT);
+        let mut get = self.session.get(&key).timeout(timeout);
         if let Some(payload) = payload {
             get = get.payload(payload).encoding(Encoding::APPLICATION_JSON);
         }
@@ -387,6 +442,25 @@ impl MappingClient {
             ),
         })
     }
+}
+
+/// `{"ok": true, "result": {...}}` or `{"ok": false, "error": {...}}`
+fn parse_plan_reply(reply: Value) -> Result<Plan, MappingError> {
+    if let Some(error) = MappingError::from_reply(&reply) {
+        return Err(error);
+    }
+    let invalid = |message: String| MappingError {
+        code: "invalid_reply".to_owned(),
+        message,
+    };
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(invalid("the plan reply has no \"ok\"".to_owned()));
+    }
+    let result = reply
+        .get("result")
+        .cloned()
+        .ok_or_else(|| invalid("the plan reply has no result".to_owned()))?;
+    serde_json::from_value(result).map_err(|error| invalid(format!("bad plan: {error}")))
 }
 
 pub async fn start_mapping_client(
@@ -528,6 +602,49 @@ mod tests {
         );
         let start: MappingCommand = serde_json::from_value(json!({"op": "start_mapping"})).unwrap();
         assert_eq!(start.op(), "start_mapping");
+    }
+
+    #[test]
+    fn plan_requests_and_replies_match_the_service() {
+        let request = PlanRequest {
+            goal: MapPoint { x_m: 2.0, y_m: 1.0 },
+            map_id: "living-room".to_owned(),
+            tracker_generation: 12,
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({"goal": {"x_m": 2.0, "y_m": 1.0}, "map_id": "living-room", "tracker_generation": 12})
+        );
+        let plan = parse_plan_reply(json!({"ok": true, "result": {
+            "map_id": "living-room", "tracker_generation": 12,
+            "start": {"x_m": 0.1, "y_m": 0.0},
+            "goal": {"x_m": 2.0, "y_m": 1.0},
+            "goal_adjusted": false,
+            "path": [{"x_m": 0.1, "y_m": 0.0}, {"x_m": 1.2, "y_m": 0.4}, {"x_m": 2.0, "y_m": 1.0}],
+            "length_m": 2.1
+        }}))
+        .unwrap();
+        assert_eq!(plan.path.len(), 3);
+        assert_eq!(plan.path[1], MapPoint { x_m: 1.2, y_m: 0.4 });
+        assert_eq!(plan.tracker_generation, 12);
+        assert!(!plan.goal_adjusted);
+        assert_eq!(plan.length_m, 2.1);
+
+        let error = parse_plan_reply(
+            json!({"ok": false, "error": {"code": "no_path", "message": "walled in"}}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "no_path");
+        assert_eq!(
+            parse_plan_reply(json!({"ok": true})).unwrap_err().code,
+            "invalid_reply"
+        );
+        assert_eq!(
+            parse_plan_reply(json!({"ok": true, "result": {"path": []}}))
+                .unwrap_err()
+                .code,
+            "invalid_reply"
+        );
     }
 
     #[test]
