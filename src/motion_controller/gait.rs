@@ -1,7 +1,14 @@
 //! Phase based gait engine
 //!
-//! Inspired by the gait sequencer of the Phoenix hexapod code
-//! (<https://github.com/KurtE/Arduino_Phoenix_Parts>).
+//! The tripod, staggered tripod, ripple and wave gaits are based on the gait tables of the
+//! original Phoenix hexapod code (<https://github.com/KurtE/Arduino_Phoenix_Parts>),
+//! and its balance mode and swing settings on ideas from it.
+//! The Phoenix software is by Jeroen Janssen (Xan), with the C and Arduino port by
+//! Kurt Eckhardt (KurtE) and contributions by Kåre Halvorsen (Zenta), originally for the
+//! Lynxmotion Phoenix hexapod (Phoenix software V2.0).
+//!
+//! The way feet are moved is this engine's own, see below.
+//! [`super::phoenix`] is a closer port of Phoenix itself.
 //!
 //! Every gait is described by a [`GaitPattern`]: a repeating cycle in which
 //! each leg lifts off at its own phase and spends a fixed fraction of the
@@ -340,7 +347,7 @@ struct LegPhases {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GaitPattern {
-    /// Phase at which each leg lifts off, in [`HexapodTypes::as_legs`] order
+    /// Phase at which each leg lifts off, in leg order: left front, right front, left middle, right middle, left rear, right rear
     lift_off_phases: [f32; 6],
     /// Fraction of the cycle a leg spends in the air
     swing_fraction: f32,
@@ -373,7 +380,7 @@ impl GaitPattern {
         1.0 - self.swing_fraction
     }
 
-    /// Phase at which each leg lifts off, in [`HexapodTypes::as_legs`] order
+    /// Phase at which each leg lifts off, in leg order: left front, right front, left middle, right middle, left rear, right rear
     pub fn lift_off_phases(&self) -> [f32; 6] {
         self.lift_off_phases
     }
@@ -478,7 +485,7 @@ impl GaitEngine {
         self.balance_shift
     }
 
-    /// Legs currently in the air, in [`HexapodTypes::as_legs`] order
+    /// Legs currently in the air, in leg order: left front, right front, left middle, right middle, left rear, right rear
     pub fn lifted_legs(&self) -> [bool; 6] {
         self.legs
             .map(|leg| leg.swing.map(|swing| swing.lift).unwrap_or(false))

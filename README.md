@@ -92,10 +92,50 @@ Run these commands on Hopper, for example in an SSH session.
 
 ```shell
 z_put -k "hopper/command/simple/walking_config" -v "max_step_distance_m: 0.03"
-z_put -k "hopper/command/simple/walking_config" -v "step_time_ms: 400"
+z_put -k "hopper/command/simple/walking_config" -v "step_time_ms: 360"
+z_put -k "hopper/command/simple/walking_config" -v "gait: ripple"
+z_put -k "hopper/command/simple/walking_config" -v "balance: true"
 
 z_sub -k hopper/status/simple/walking_config --raw
 
 z_sub -k hopper/tracing/full --raw
 
 ```
+
+`step_time_ms` is the duration of one step (for the original tripod) or one leg swing (for the other gaits) in milliseconds.
+Before the step timing fix the original tripod divided by the step time twice, so values tuned before then need lowering:
+the old default of 600 behaved like 360 and 400 like 160.
+
+## Gaits
+
+Hopper has three gait implementations:
+
+* **Original tripod** (`original_tripod`, the default): the step based tripod in `motion_controller/walking.rs`.
+* **Phase based gaits** (`tripod`, `staggered_tripod`, `tetrapod`, `ripple`, `wave`) in `motion_controller/gait.rs`.
+  They use the gait tables of the Phoenix hexapod code with their own foot movement: grounded feet move as one rigid body so they don't drag.
+* **Phoenix port** (`phoenix_tripod8`, `phoenix_tripod6`, `phoenix_tripple12`, `phoenix_tripple16`, `phoenix_ripple12`, `phoenix_wave24`) in `motion_controller/phoenix.rs`.
+  A close port of the original Phoenix gait sequencer and balance mode.
+
+Settings on the walking config topic, in addition to the ones above:
+
+| key | values | what it does |
+|---|---|---|
+| `gait` | gait names above | gait to walk with |
+| `balance` | `true`/`false` | shift the body over the grounded feet, on both the phase based gaits and the Phoenix port |
+| `balance_strength` | 0.0 to 1.0 | how far balance shifts the body |
+| `swing_scale` | 0.5 to 1.0 | phase based gaits only: scales how much of the cycle each leg spends in the air |
+| `vertical_lift` | 0.0 to 0.3 | phase based gaits only: portion of each swing end where the foot only moves vertically |
+
+Steam Controller buttons:
+
+| button | action |
+|---|---|
+| right paddle | next gait |
+| left paddle | toggle regular and fast walking speed |
+| left stick click | toggle balance |
+| Steam button | switch between the same gait on the phase based engine and the Phoenix port |
+
+### Credits
+
+The Phoenix gait tables and the Phoenix port are based on the [Lynxmotion Phoenix](https://github.com/KurtE/Arduino_Phoenix_Parts) hexapod software
+by Jeroen Janssen (Xan), with the C and Arduino port by Kurt Eckhardt (KurtE) and contributions by Kåre Halvorsen (Zenta).

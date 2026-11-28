@@ -1,8 +1,13 @@
 //! Port of the Phoenix hexapod gait sequencer and balance mode
 //!
-//! Follows `GaitSeq`, `Gait`, `BalCalcOneLeg` and `BalanceBody` from
-//! `Phoenix_Code.h` in <https://github.com/KurtE/Arduino_Phoenix_Parts>
-//! so that it can be compared with [`super::gait::GaitEngine`] on the real robot.
+//! Based on the original Phoenix hexapod code. Follows `GaitSeq`, `Gait`,
+//! `BalCalcOneLeg` and `BalanceBody` and uses the gait tables (`APG[]`) from
+//! `Phoenix_Code.h` in <https://github.com/KurtE/Arduino_Phoenix_Parts>.
+//! The Phoenix software is by Jeroen Janssen (Xan), with the C and Arduino port by
+//! Kurt Eckhardt (KurtE) and contributions by Kåre Halvorsen (Zenta), originally for the
+//! Lynxmotion Phoenix hexapod (Phoenix software V2.0).
+//!
+//! Kept alongside [`super::gait::GaitEngine`] so both can be compared on the real robot.
 //!
 //! Phoenix computes one set of foot positions per gait step and hands them to the
 //! servo controller, which moves there linearly over the step time.
@@ -51,7 +56,7 @@ pub struct PhoenixGaitTable {
     pub lift_div_factor: i32,
     pub tl_div_factor: i32,
     pub half_lift_height: i32,
-    /// `GaitLegNr` in [`crate::hexapod::HexapodTypes::as_legs`] order:
+    /// `GaitLegNr` in leg order: left front, right front, left middle, right middle, left rear, right rear:
     /// left front, right front, left middle, right middle, left rear, right rear
     pub leg_numbers: [i32; 6],
 }
@@ -208,8 +213,8 @@ impl PhoenixGaitEngine {
         self.output
     }
 
-    /// Legs in the air or on their way up or down, in
-    /// [`crate::hexapod::HexapodTypes::as_legs`] order
+    /// Legs in the air or on their way up or down, in leg order:
+    /// left front, right front, left middle, right middle, left rear, right rear
     pub fn lifted_legs(&self) -> [bool; 6] {
         let mut lifted = [false; 6];
         for (leg, lifted) in lifted.iter_mut().enumerate() {
