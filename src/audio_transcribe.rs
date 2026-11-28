@@ -41,7 +41,7 @@ pub async fn start_audio_transcribe_service(
                             let encoded_audio_command: Base64AudioMessage = serde_json::from_str(&audio_command_msg_json)?;
                             let audio_command: DecodedAudioMessage = encoded_audio_command.try_into()?;
                             let text = transcribe(audio_command, "Audio command for a hexapod robot called Hopper", &client).await?;
-                            
+
                              IocContainer::global_instance()
                                 .service::<OpenAiService>()?
                                 .send_command(&text)
@@ -85,7 +85,11 @@ pub async fn transcribe(
         .prompt(prompt)
         .build()?;
 
-    let response = open_ai_client.audio().transcription().create(request).await?;
+    let response = open_ai_client
+        .audio()
+        .transcription()
+        .create(request)
+        .await?;
     Ok(response.text)
 }
 
