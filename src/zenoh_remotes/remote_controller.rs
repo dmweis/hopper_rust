@@ -1115,6 +1115,7 @@ impl WalkingConfig {
             balance_strength: Some(self.gait_config.balance_strength),
             swing_scale: Some(self.gait_config.swing_scale),
             vertical_lift: Some(self.gait_config.vertical_lift),
+            lift_boost: Some(self.gait_config.lift_boost),
             max_balance_shift_m: Some(self.gait_config.max_balance_shift_m),
             balance_shift_speed_mps: Some(self.gait_config.balance_shift_speed_mps),
             balance_lookahead: Some(self.gait_config.balance_lookahead),
@@ -1155,6 +1156,9 @@ impl WalkingConfig {
         }
         if let Some(vertical_lift) = msg.vertical_lift {
             self.gait_config.vertical_lift = vertical_lift;
+        }
+        if let Some(lift_boost) = msg.lift_boost {
+            self.gait_config.lift_boost = lift_boost;
         }
         if let Some(max_balance_shift_m) = msg.max_balance_shift_m {
             self.gait_config.max_balance_shift_m = max_balance_shift_m;
@@ -1203,6 +1207,8 @@ pub struct WalkingConfigMsg {
     pub swing_scale: Option<f32>,
     #[serde(default)]
     pub vertical_lift: Option<f32>,
+    #[serde(default)]
+    pub lift_boost: Option<f32>,
     // Advanced settings, see GaitConfig for what they do
     #[serde(default)]
     pub max_balance_shift_m: Option<f32>,

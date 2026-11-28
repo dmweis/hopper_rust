@@ -159,6 +159,7 @@ pub struct Limits {
     pub balance_strength: Range,
     pub swing_scale: Range,
     pub vertical_lift: Range,
+    pub lift_boost: Range,
     pub height_offset_m: Range,
     pub compliance_slope: Range,
     pub motor_speed: Range,
@@ -179,6 +180,7 @@ pub const LIMITS: Limits = Limits {
     balance_strength: Range::new(0.0, 1.0, 0.05),
     swing_scale: Range::new(0.5, 1.0, 0.05),
     vertical_lift: Range::new(0.0, 0.3, 0.01),
+    lift_boost: Range::from_limit(GaitConfig::LIFT_BOOST_LIMIT, 0.1),
     // same as the D-pad on the Steam Controller
     height_offset_m: Range::new(-0.03, 0.05, 0.005),
     compliance_slope: Range::new(2.0, 254.0, 1.0),
@@ -212,6 +214,7 @@ impl WalkingConfigMsg {
             balance_strength: clamp(self.balance_strength, limits.balance_strength),
             swing_scale: clamp(self.swing_scale, limits.swing_scale),
             vertical_lift: clamp(self.vertical_lift, limits.vertical_lift),
+            lift_boost: clamp(self.lift_boost, limits.lift_boost),
             max_balance_shift_m: clamp(self.max_balance_shift_m, limits.max_balance_shift_m),
             balance_shift_speed_mps: clamp(
                 self.balance_shift_speed_mps,

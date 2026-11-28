@@ -89,6 +89,13 @@ pub struct GaitConfig {
     /// so it doesn't scuff. Similar to the half lift positions of Phoenix.
     /// Applied when the robot starts walking.
     pub vertical_lift: f32,
+    /// How quickly a swinging foot reaches full height. 1.0 to 3.0.
+    ///
+    /// The foot height follows `min(1, lift_boost * sin(pi * progress)) * step_height`.
+    /// 1.0 is a plain sine. Higher values reach full height sooner and hold it longer.
+    /// Aggressive leg lift raises this to at least 2.0.
+    /// Applied when the robot starts walking.
+    pub lift_boost: f32,
 
     // Advanced settings of the phase based gaits.
     // Balance settings take effect right away.
@@ -145,6 +152,7 @@ impl Default for GaitConfig {
             balance_strength: 1.0,
             swing_scale: 1.0,
             vertical_lift: 0.0,
+            lift_boost: 1.0,
             max_balance_shift_m: Self::DEFAULT_MAX_BALANCE_SHIFT,
             balance_shift_speed_mps: Self::DEFAULT_BALANCE_SHIFT_SPEED,
             balance_lookahead: Self::DEFAULT_BALANCE_LOOKAHEAD,
@@ -159,6 +167,9 @@ impl Default for GaitConfig {
 impl GaitConfig {
     pub const MIN_SWING_SCALE: f32 = 0.5;
     pub const MAX_VERTICAL_LIFT: f32 = 0.3;
+    pub const LIFT_BOOST_LIMIT: Limit = Limit::new(1.0, 3.0);
+    /// Lift boost of aggressive leg lift
+    const AGGRESSIVE_LIFT_BOOST: f32 = 2.0;
 
     const DEFAULT_MAX_BALANCE_SHIFT: f32 = 0.025;
     const DEFAULT_BALANCE_SHIFT_SPEED: f32 = 0.15;
@@ -175,6 +186,10 @@ impl GaitConfig {
     pub const BALANCE_SHIFT_PENALTY_LIMIT: Limit = Limit::new(0.0, 0.2);
     pub const DIRECTION_DECELERATION_LIMIT: Limit = Limit::new(0.02, 0.2);
     pub const ROTATION_DECELERATION_DEG_LIMIT: Limit = Limit::new(10.0, 120.0);
+
+    fn lift_boost(&self) -> f32 {
+        Self::LIFT_BOOST_LIMIT.clamp(self.lift_boost, 1.0)
+    }
 
     fn max_balance_shift(&self) -> f32 {
         Self::MAX_BALANCE_SHIFT_LIMIT
@@ -541,6 +556,7 @@ pub struct GaitEngine {
     /// Swing settings latched when walking started
     swing_scale: f32,
     vertical_lift: f32,
+    lift_boost: f32,
     /// Body offset applied by balance mode
     balance_shift: Vector2<f32>,
     /// Last written positions, including the balance shift
@@ -566,6 +582,7 @@ impl GaitEngine {
             config: GaitConfig::default(),
             swing_scale: 1.0,
             vertical_lift: 0.0,
+            lift_boost: 1.0,
             balance_shift: Vector2::zeros(),
             output: LegPositions::from_legs([&Point3::origin(); 6]),
         }
@@ -631,6 +648,7 @@ impl GaitEngine {
     pub fn start(&mut self, pose: &LegPositions) {
         self.swing_scale = self.config.swing_scale();
         self.vertical_lift = self.config.vertical_lift();
+        self.lift_boost = self.config.lift_boost();
         let Some(pattern) = self.pattern() else {
             return;
         };
@@ -764,7 +782,7 @@ impl GaitEngine {
                         &touchdown,
                         progress,
                         command.step_height(),
-                        command.aggressive_leg_lift(),
+                        swing_lift_boost(self.lift_boost, command.aggressive_leg_lift()),
                         self.vertical_lift,
                     );
                 }
@@ -996,15 +1014,25 @@ pub(crate) fn convex_hull(points: &[Vector2<f32>]) -> Vec<Vector2<f32>> {
     hull
 }
 
+/// Lift boost of a swing, see [`GaitConfig::lift_boost`]
+fn swing_lift_boost(lift_boost: f32, aggressive_leg_lift: bool) -> f32 {
+    if aggressive_leg_lift {
+        lift_boost.max(GaitConfig::AGGRESSIVE_LIFT_BOOST)
+    } else {
+        lift_boost
+    }
+}
+
 /// Foot position `progress` (0.0 to 1.0) of the way through a swing
 ///
+/// `lift_boost` shapes the height, see [`GaitConfig::lift_boost`].
 /// `vertical_lift` is the portion of the swing at each end where the foot only moves vertically
 fn swing_position(
     swing: &Swing,
     touchdown: &Point3<f32>,
     progress: f32,
     step_height: f32,
-    aggressive_leg_lift: bool,
+    lift_boost: f32,
     vertical_lift: f32,
 ) -> Point3<f32> {
     let progress = progress.clamp(0.0, 1.0);
@@ -1015,13 +1043,12 @@ fn swing_position(
     let xy = swing.lift_off.xy().coords
         + (touchdown.xy().coords - swing.lift_off.xy().coords) * horizontal_progress;
     let base_height = swing.lift_off.z + (touchdown.z - swing.lift_off.z) * progress;
-    let lift = if !swing.lift {
-        0.0
-    } else if aggressive_leg_lift {
-        // reach full height quickly and hold it
-        ((progress * PI).sin() * 2.0).min(1.0) * step_height
+    let lift_boost = GaitConfig::LIFT_BOOST_LIMIT.clamp(lift_boost, 1.0);
+    let lift = if swing.lift {
+        // a boost above 1 reaches full height sooner and holds it
+        ((progress * PI).sin() * lift_boost).min(1.0) * step_height
     } else {
-        (progress * PI).sin() * step_height
+        0.0
     };
     Point3::new(xy.x, xy.y, base_height + lift)
 }
@@ -1595,6 +1622,7 @@ mod tests {
                 engine.set_config(GaitConfig {
                     swing_scale: 0.5,
                     vertical_lift: 0.3,
+                    lift_boost: 3.0,
                     ..Default::default()
                 });
             }
@@ -1612,11 +1640,69 @@ mod tests {
             previous = pose;
         }
         assert_relative_eq!(engine.pattern().unwrap().swing_fraction(), 4.0 / 12.0);
+        assert_relative_eq!(engine.lift_boost, 1.0);
         while engine.is_active() {
             engine.tick(DT, neutral, &MoveCommand::default());
         }
         engine.start(&engine.positions());
         assert_relative_eq!(engine.pattern().unwrap().swing_fraction(), 2.0 / 12.0);
+        assert_relative_eq!(engine.lift_boost, 3.0);
+    }
+
+    #[test]
+    fn lift_boost_is_clamped() {
+        assert_relative_eq!(GaitConfig::default().lift_boost(), 1.0);
+        for (value, expected) in [(0.0, 1.0), (5.0, 3.0), (f32::NAN, 1.0), (2.5, 2.5)] {
+            let config = GaitConfig {
+                lift_boost: value,
+                ..Default::default()
+            };
+            assert_relative_eq!(config.lift_boost(), expected);
+        }
+    }
+
+    #[test]
+    fn lift_boost_shapes_swing_height() {
+        let swing = Swing {
+            lift_off: Point3::new(-0.02, 0.0, -0.1),
+            start_progress: 0.0,
+            lift: true,
+        };
+        let touchdown = Point3::new(0.02, 0.0, -0.1);
+        let height = |boost: f32, progress: f32| {
+            swing_position(&swing, &touchdown, progress, 0.03, boost, 0.0).z + 0.1
+        };
+        for step in 0..=20 {
+            let progress = step as f32 / 20.0;
+            // default keeps the plain sine
+            assert_relative_eq!(
+                height(1.0, progress),
+                (progress * PI).sin() * 0.03,
+                epsilon = 1e-6
+            );
+            // 2.0 is what aggressive leg lift always did
+            assert_relative_eq!(
+                height(2.0, progress),
+                ((progress * PI).sin() * 2.0).min(1.0) * 0.03,
+                epsilon = 1e-6
+            );
+            // more boost is never lower and never above step height
+            assert!(height(3.0, progress) >= height(2.0, progress) - 1e-6);
+            assert!(height(3.0, progress) <= 0.03 + 1e-6);
+        }
+        assert_relative_eq!(height(3.0, 0.0), 0.0, epsilon = 1e-6);
+        assert_relative_eq!(height(3.0, 1.0), 0.0, epsilon = 1e-6);
+        assert!(height(3.0, 0.15) > height(1.0, 0.15) + 0.01);
+        // clamped inside too
+        assert_relative_eq!(height(10.0, 0.05), height(3.0, 0.05), epsilon = 1e-6);
+    }
+
+    #[test]
+    fn aggressive_leg_lift_boosts_at_least_two() {
+        assert_relative_eq!(swing_lift_boost(1.0, false), 1.0);
+        assert_relative_eq!(swing_lift_boost(1.0, true), 2.0);
+        assert_relative_eq!(swing_lift_boost(2.5, true), 2.5);
+        assert_relative_eq!(swing_lift_boost(2.5, false), 2.5);
     }
 
     #[test]
@@ -1628,16 +1714,16 @@ mod tests {
         };
         let touchdown = Point3::new(0.05, 0.0, -0.1);
         for progress in [0.0, 0.1, 0.2] {
-            let position = swing_position(&swing, &touchdown, progress, 0.03, false, 0.2);
+            let position = swing_position(&swing, &touchdown, progress, 0.03, 1.0, 0.2);
             assert_relative_eq!(position.x, 0.0);
         }
         for progress in [0.8, 0.9, 1.0] {
-            let position = swing_position(&swing, &touchdown, progress, 0.03, false, 0.2);
+            let position = swing_position(&swing, &touchdown, progress, 0.03, 1.0, 0.2);
             assert_relative_eq!(position.x, 0.05);
         }
-        let middle = swing_position(&swing, &touchdown, 0.5, 0.03, false, 0.2);
+        let middle = swing_position(&swing, &touchdown, 0.5, 0.03, 1.0, 0.2);
         assert_relative_eq!(middle, Point3::new(0.025, 0.0, -0.07), epsilon = 1e-6);
-        let lifted = swing_position(&swing, &touchdown, 0.2, 0.03, false, 0.2);
+        let lifted = swing_position(&swing, &touchdown, 0.2, 0.03, 1.0, 0.2);
         assert!(
             lifted.z > -0.1 + 0.015,
             "foot only at {} at end of lift",
@@ -1881,9 +1967,9 @@ mod tests {
             lift: true,
         };
         let touchdown = Point3::new(0.05, 0.0, -0.1);
-        let start = swing_position(&swing, &touchdown, 0.0, 0.03, false, 0.0);
-        let middle = swing_position(&swing, &touchdown, 0.5, 0.03, false, 0.0);
-        let end = swing_position(&swing, &touchdown, 1.0, 0.03, false, 0.0);
+        let start = swing_position(&swing, &touchdown, 0.0, 0.03, 1.0, 0.0);
+        let middle = swing_position(&swing, &touchdown, 0.5, 0.03, 1.0, 0.0);
+        let end = swing_position(&swing, &touchdown, 1.0, 0.03, 1.0, 0.0);
         assert_relative_eq!(start, swing.lift_off, epsilon = 1e-6);
         assert_relative_eq!(middle, Point3::new(0.025, 0.0, -0.07), epsilon = 1e-6);
         assert_relative_eq!(end, touchdown, epsilon = 1e-6);

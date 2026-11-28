@@ -169,6 +169,7 @@ Balance settings apply right away, swing settings when the robot starts walking.
 
 | key | default | values | what it does |
 |---|---|---|---|
+| `lift_boost` | 1.0 | 1.0 to 3.0 | phase based gaits only: how quickly a swinging foot reaches full height. The height follows `min(1, lift_boost * sin(pi * progress)) * step_height`. Aggressive leg lift raises it to at least 2.0 |
 | `max_balance_shift_m` | 0.025 | 0.0 to 0.035 | phase based gaits only: furthest balance may shift the body. More shift brings feet closer to the IK reach limit |
 | `balance_shift_speed_mps` | 0.15 | 0.05 to 0.3 | phase based gaits only: how fast balance shifts the body in m/s |
 | `balance_lookahead` | 0.25 | 0.0 to 0.5 | phase based gaits only: how far ahead balance plans, as a portion of the cycle. Never more than 0.9 of the swing time |
