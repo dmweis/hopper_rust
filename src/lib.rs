@@ -7,6 +7,7 @@ pub mod camera;
 pub mod configuration;
 pub mod error;
 pub mod face;
+pub mod face_tracking;
 mod hexapod;
 pub mod high_five;
 pub mod hopper_body_config;

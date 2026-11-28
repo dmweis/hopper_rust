@@ -39,6 +39,9 @@ required-features = ["gilrs"]
 [features]
 audio = ["rodio"]
 default = ["audio", "gilrs"]
+# Look around at faces with the camera. Needs OpenCV, which the Dockerfile builds.
+# Only works on Linux, where the camera is.
+face_tracking = ["dep:opencv", "dep:zune-jpeg"]
 
 [dependencies]
 
@@ -127,6 +130,10 @@ axum = {version = "0.8", default-features = false, features = ["http1", "tokio",
 # Gated by target so the rest of the project still builds on macOS/dev machines.
 [target.'cfg(target_os = "linux")'.dependencies]
 v4l = "0.14.0"
+# Only the modules face tracking uses. The bindings are generated for the headers that are installed.
+# clang-runtime because other dependencies load libclang at runtime too.
+opencv = {version = "0.102", default-features = false, features = ["clang-runtime", "imgproc", "objdetect", "video"], optional = true}
+zune-jpeg = {version = "0.4", optional = true}
 
 [build-dependencies]
 prost-build = "0.11.9"

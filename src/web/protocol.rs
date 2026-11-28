@@ -85,6 +85,10 @@ pub enum ClientMessage {
     SetHighFives {
         active: bool,
     },
+    /// Turn face tracking on or off. While it's on Hopper turns to look at faces.
+    SetFaceTracking {
+        active: bool,
+    },
     SetWakeWordListening {
         listening: bool,
     },
@@ -394,6 +398,8 @@ pub struct Status {
     pub lidar_active: Option<bool>,
     /// None when the robot has no lidar
     pub high_fives_active: Option<bool>,
+    /// None when Hopper was built without face tracking or it failed to start
+    pub face_tracking_active: Option<bool>,
     /// None when the mapping client is disabled
     pub mapping: Option<MappingServiceStatus>,
     pub wake_word_listening: Option<bool>,

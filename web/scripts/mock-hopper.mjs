@@ -122,6 +122,7 @@ const state = {
   motion: { body_state: "grounded", navigation_ready: false, voltage: 12.1, loop_rate_hz: 50 },
   lidar_active: false,
   high_fives_active: false,
+  face_tracking_active: false,
   mapping: { online: true, status: null },
   wake_word_listening: true,
 };
@@ -469,6 +470,9 @@ server.on("connection", (socket) => {
         if (body.active) finishNavigation("robot_busy");
         state.high_fives_active = body.active;
         if (body.active) state.lidar_active = true;
+        break;
+      case "set_face_tracking":
+        state.face_tracking_active = body.active;
         break;
       case "set_wake_word_listening":
         state.wake_word_listening = body.listening;

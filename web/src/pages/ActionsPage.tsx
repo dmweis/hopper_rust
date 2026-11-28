@@ -22,6 +22,7 @@ export function ActionsPage() {
   if (!info) return <div class="page"><p class="hint">Waiting for Hopper…</p></div>;
   const lidar = status.value?.lidar_active;
   const highFives = status.value?.high_fives_active;
+  const faceTracking = status.value?.face_tracking_active;
   const wakeWordListening = status.value?.wake_word_listening;
 
   return (
@@ -94,9 +95,17 @@ export function ActionsPage() {
         </form>
       </Section>
 
-      {lidar != null && (
+      {(lidar != null || faceTracking != null) && (
         <Section title="Sensors">
-          <SensorToggles lidar={lidar} highFives={highFives ?? false} />
+          {lidar != null && <SensorToggles lidar={lidar} highFives={highFives ?? false} />}
+          {faceTracking != null && (
+            <Toggle
+              label="Face tracking"
+              hint="Looks around at faces with the camera"
+              checked={faceTracking}
+              onChange={(active) => send({ type: "set_face_tracking", active })}
+            />
+          )}
         </Section>
       )}
     </div>
