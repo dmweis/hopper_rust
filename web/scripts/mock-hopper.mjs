@@ -121,6 +121,7 @@ const state = {
   lidar_active: false,
   high_fives_active: false,
   mapping: { online: true, status: null },
+  wake_word_listening: true,
 };
 
 // Pretend mapping service: a 6 x 4 m room with a box in it. Hopper walks in a loop.
@@ -319,6 +320,9 @@ server.on("connection", (socket) => {
       case "set_high_fives":
         state.high_fives_active = body.active;
         if (body.active) state.lidar_active = true;
+        break;
+      case "set_wake_word_listening":
+        state.wake_word_listening = body.listening;
         break;
       case "mapping": {
         // the robot answers once the service does

@@ -70,6 +70,7 @@ pub enum ClientMessage {
         animation: String,
     },
     FaceRandom,
+    FaceDefault,
     Say {
         text: String,
     },
@@ -82,6 +83,9 @@ pub enum ClientMessage {
     /// Turn high five detection on or off. Turning it on also turns the LiDAR on.
     SetHighFives {
         active: bool,
+    },
+    SetWakeWordListening {
+        listening: bool,
     },
     /// Pass a command to the mapping service. Answered with [`ServerMessage::MappingReply`].
     Mapping {
@@ -377,6 +381,7 @@ pub struct Status {
     pub high_fives_active: Option<bool>,
     /// None when the mapping client is disabled
     pub mapping: Option<MappingServiceStatus>,
+    pub wake_word_listening: Option<bool>,
 }
 
 pub fn hello() -> Hello {

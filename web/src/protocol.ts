@@ -130,6 +130,8 @@ export interface Status {
   high_fives_active: boolean | null;
   /** null when the mapping client is turned off in Hopper's settings */
   mapping: MappingServiceStatus | null;
+  /** Latest requested state, or null when the Wakeword control is unavailable */
+  wake_word_listening: boolean | null;
 }
 
 // Mapping service, see the hopper-lidar-mapping README for the full API
@@ -235,6 +237,7 @@ export type ClientMessage =
   | { type: "face_color"; color: string }
   | { type: "face_animation"; animation: string }
   | { type: "face_random" }
+  | { type: "face_default" }
   | { type: "say"; text: string }
   | { type: "random_astromech" }
   | { type: "random_sound" }
@@ -242,6 +245,7 @@ export type ClientMessage =
   | { type: "set_lidar"; active: boolean }
   /** turning high fives on also turns the LiDAR on */
   | { type: "set_high_fives"; active: boolean }
+  | { type: "set_wake_word_listening"; listening: boolean }
   | { type: "mapping"; command: MappingCommand }
   | { type: "mapping_list_maps" }
   /** map_id left out for the map in use */

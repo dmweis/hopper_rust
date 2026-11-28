@@ -5,6 +5,7 @@ use crate::ioc_container::IocContainer;
 use crate::mapping_client::MappingClient;
 use crate::motion_controller::MotionStatus;
 use crate::sensors::Sensors;
+use crate::zenoh_remotes::face_controller::RESET_FACE_COMMAND;
 use crate::zenoh_remotes::topic_consts::{
     FACE_ANIMATION_SUBSCRIBER, FACE_COLOR_SUBSCRIBER, FACE_RANDOM_SUBSCRIBER,
     SPEECH_PLAY_SOUND_RANDOM_SUBSCRIBER, SPEECH_SAY_ASTROMECH_RANDOM_SUBSCRIBER,
@@ -20,6 +21,7 @@ use axum::{
     routing::get,
     Router,
 };
+use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::{
     mpsc::{self, error::TrySendError},
@@ -35,6 +37,13 @@ struct AppState {
     motion_status: watch::Receiver<MotionStatus>,
     zenoh_session: Arc<zenoh::Session>,
     mapping: Option<MappingClient>,
+    wake_word_privacy_topic: String,
+    wake_word_listening: watch::Receiver<Option<bool>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct WakeWordPrivacyCommand {
+    privacy_mode: bool,
 }
 
 /// Serve the web interface
@@ -46,6 +55,7 @@ pub async fn start_web_server(
     motion_status: watch::Receiver<MotionStatus>,
     zenoh_session: Arc<zenoh::Session>,
     mapping: Option<MappingClient>,
+    wake_word_topic_prefix: &str,
 ) {
     let listener = match tokio::net::TcpListener::bind(&config.listen).await {
         Ok(listener) => listener,
@@ -56,11 +66,16 @@ pub async fn start_web_server(
     };
     info!(listen = %config.listen, "Serving web interface");
 
+    let wake_word_privacy_topic = format!("{wake_word_topic_prefix}/control/privacy_mode");
+    let wake_word_listening =
+        track_wake_word_listening(&zenoh_session, &wake_word_privacy_topic).await;
     let state = Arc::new(AppState {
         link,
         motion_status,
         zenoh_session,
         mapping,
+        wake_word_privacy_topic,
+        wake_word_listening,
     });
     let app = Router::new()
         .route("/ws", get(websocket_handler))
@@ -77,6 +92,33 @@ pub async fn start_web_server(
             error!(%error, "Web interface stopped");
         }
     });
+}
+
+/// Wakeword accepts privacy commands without publishing its state. Track the last
+/// command on the topic, including commands from outside the web interface.
+async fn track_wake_word_listening(
+    session: &zenoh::Session,
+    topic: &str,
+) -> watch::Receiver<Option<bool>> {
+    let subscriber = match session.declare_subscriber(topic).await {
+        Ok(subscriber) => subscriber,
+        Err(error) => {
+            warn!(%error, topic, "Failed to subscribe to Wakeword privacy commands");
+            return watch::channel(None).1;
+        }
+    };
+    let (status, receiver) = watch::channel(Some(true));
+    tokio::spawn(async move {
+        while let Ok(sample) = subscriber.recv_async().await {
+            if let Ok(command) =
+                serde_json::from_slice::<WakeWordPrivacyCommand>(&sample.payload().to_bytes())
+            {
+                status.send_replace(Some(!command.privacy_mode));
+            }
+        }
+        status.send_replace(None);
+    });
+    receiver
 }
 
 async fn static_handler(uri: Uri) -> Response {
@@ -122,6 +164,7 @@ async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Resul
     let mut motion_status = state.motion_status.clone();
     let mut mapping_status = state.mapping.as_ref().map(MappingClient::status);
     let mut mapping_pose = state.mapping.as_ref().map(MappingClient::pose);
+    let mut wake_word_listening = state.wake_word_listening.clone();
     let mut status_interval = tokio::time::interval(Duration::from_secs(1));
     // whether this browser is the one driving, so a disconnect only stops its own driving
     let mut driving = false;
@@ -178,6 +221,11 @@ async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Resul
                 }
             }
             Ok(()) = motion_status.changed() => {
+                if let Err(error) = send_status(&mut socket, state).await {
+                    break Err(error);
+                }
+            }
+            Ok(()) = wake_word_listening.changed() => {
                 if let Err(error) = send_status(&mut socket, state).await {
                     break Err(error);
                 }
@@ -243,6 +291,7 @@ async fn send_status(socket: &mut WebSocket, state: &AppState) -> anyhow::Result
             .mapping
             .as_ref()
             .map(|mapping| mapping.status().borrow().clone()),
+        wake_word_listening: *state.wake_word_listening.borrow(),
     };
     send(socket, &ServerMessage::Status(Box::new(status))).await
 }
@@ -298,6 +347,14 @@ async fn handle_message(
         ClientMessage::FaceRandom => {
             return put(state, FACE_RANDOM_SUBSCRIBER, String::new()).await;
         }
+        ClientMessage::FaceDefault => {
+            return put(
+                state,
+                FACE_ANIMATION_SUBSCRIBER,
+                RESET_FACE_COMMAND.to_owned(),
+            )
+            .await;
+        }
         ClientMessage::Say { text } => {
             let text = text.trim();
             if text.is_empty() {
@@ -331,6 +388,12 @@ async fn handle_message(
                 Err(_) => warn!("Lidar services not available"),
             }
             return;
+        }
+        ClientMessage::SetWakeWordListening { listening } => {
+            let payload = serde_json::json!(WakeWordPrivacyCommand {
+                privacy_mode: !listening,
+            });
+            return put(state, &state.wake_word_privacy_topic, payload.to_string()).await;
         }
         ClientMessage::Mapping { command } => {
             with_mapping(
@@ -431,9 +494,74 @@ async fn send_maps(mapping: &MappingClient, replies: &mpsc::Sender<ServerMessage
     _ = replies.send(message).await;
 }
 
-/// Pass a command to the face and speech controllers, which listen on zenoh
+/// Pass a command to a controller that listens on Zenoh.
 async fn put(state: &AppState, topic: &str, payload: String) {
     if let Err(error) = state.zenoh_session.put(topic, payload).await {
         error!(%error, topic, "Failed to publish web remote command");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::control_link;
+    use crate::zenoh_remotes::remote_controller::initial_control_status;
+    use tokio::time::timeout;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn publishes_wake_word_controls_and_face_reset() {
+        let mut config = zenoh::Config::default();
+        config
+            .insert_json5("scouting/multicast/enabled", "false")
+            .unwrap();
+        config.insert_json5("listen/endpoints", "[]").unwrap();
+        let session = Arc::new(zenoh::open(config).await.unwrap());
+        let topic = "hopper_test_wakeword/control/privacy_mode";
+        let privacy_commands = session.declare_subscriber(topic).await.unwrap();
+        let face_commands = session
+            .declare_subscriber(FACE_ANIMATION_SUBSCRIBER)
+            .await
+            .unwrap();
+        let mut listening_status = track_wake_word_listening(&session, topic).await;
+        let (link, _control_link) = control_link(initial_control_status());
+        let (replies, _reply_receiver) = mpsc::channel(1);
+        let state = AppState {
+            link,
+            motion_status: watch::channel(MotionStatus::default()).1,
+            zenoh_session: session,
+            mapping: None,
+            wake_word_privacy_topic: topic.to_owned(),
+            wake_word_listening: listening_status.clone(),
+        };
+        let wait = Duration::from_secs(2);
+        assert_eq!(*listening_status.borrow(), Some(true));
+
+        for listening in [false, true] {
+            let message = serde_json::json!({
+                "type": "set_wake_word_listening",
+                "listening": listening,
+            });
+            handle_message(serde_json::from_value(message).unwrap(), &state, &replies).await;
+            let sample = timeout(wait, privacy_commands.recv_async())
+                .await
+                .unwrap()
+                .unwrap();
+            let payload: serde_json::Value =
+                serde_json::from_slice(&sample.payload().to_bytes()).unwrap();
+            assert_eq!(payload, serde_json::json!({"privacy_mode": !listening}));
+            timeout(wait, listening_status.changed())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(*listening_status.borrow(), Some(listening));
+        }
+
+        let message = serde_json::from_str(r#"{"type":"face_default"}"#).unwrap();
+        handle_message(message, &state, &replies).await;
+        let sample = timeout(wait, face_commands.recv_async())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sample.payload().try_to_string().unwrap(), "default");
     }
 }

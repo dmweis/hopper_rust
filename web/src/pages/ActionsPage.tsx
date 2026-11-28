@@ -17,14 +17,23 @@ export function SensorToggles({ lidar, highFives }: { lidar: boolean; highFives:
 
 export function ActionsPage() {
   const info = hello.value;
-  const [animation, setAnimation] = useState("larson_scanner");
+  const [animation, setAnimation] = useState("");
   const [text, setText] = useState("");
   if (!info) return <div class="page"><p class="hint">Waiting for Hopper…</p></div>;
   const lidar = status.value?.lidar_active;
   const highFives = status.value?.high_fives_active;
+  const wakeWordListening = status.value?.wake_word_listening;
 
   return (
     <div class="page actions">
+      {wakeWordListening != null && (
+        <Section title="Wake word">
+          <button type="button" onClick={() => send({ type: "set_wake_word_listening", listening: !wakeWordListening })}>
+            {wakeWordListening ? "Pause listening" : "Resume listening"}
+          </button>
+        </Section>
+      )}
+
       <Section title="Body">
         <BodyButtons />
       </Section>
@@ -46,16 +55,24 @@ export function ActionsPage() {
           ))}
         </div>
         <div class="row">
-          <select value={animation} onChange={(event) => setAnimation(event.currentTarget.value)}>
+          <select aria-label="Face animation" value={animation} onChange={(event) => setAnimation(event.currentTarget.value)}>
+            <option value="" disabled>Choose animation</option>
             {info.face_animations.map((name) => (
               <option value={name}>{label(name)}</option>
             ))}
           </select>
-          <button type="button" onClick={() => send({ type: "face_animation", animation })}>
+          <button type="button" disabled={!animation} onClick={() => send({ type: "face_animation", animation })}>
             Show
           </button>
+        </div>
+        <div class="grid">
           <button type="button" onClick={() => send({ type: "face_random" })}>
             Random
+          </button>
+          <button type="button" onClick={() => {
+            if (send({ type: "face_default" })) setAnimation("");
+          }}>
+            Reset to default
           </button>
         </div>
       </Section>
