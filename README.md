@@ -2,7 +2,7 @@
 
 [![codecov](https://codecov.io/gh/dmweis/hopper_rust/branch/main/graph/badge.svg)](https://codecov.io/gh/dmweis/hopper_rust)
 [![Rust](https://github.com/dmweis/hopper_rust/workflows/Rust/badge.svg)](https://github.com/dmweis/hopper_rust/actions)
-[![Arm cross compile](https://github.com/dmweis/hopper_rust/actions/workflows/arm-cross-compile.yml/badge.svg)](https://github.com/dmweis/hopper_rust/actions/workflows/arm-cross-compile.yml)
+[![Arm build](https://github.com/dmweis/hopper_rust/actions/workflows/arm-cross-compile.yml/badge.svg)](https://github.com/dmweis/hopper_rust/actions/workflows/arm-cross-compile.yml)
 [![Security audit](https://github.com/dmweis/hopper_rust/workflows/Security%20audit/badge.svg)](https://github.com/dmweis/hopper_rust/actions)
 [![Private docs](https://github.com/dmweis/hopper_rust/workflows/Deploy%20Docs%20to%20GitHub%20Pages/badge.svg)](https://davidweis.dev/hopper_rust/hopper_rust/index.html)
 

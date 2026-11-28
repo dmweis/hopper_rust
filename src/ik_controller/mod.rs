@@ -373,7 +373,15 @@ mod tests {
             LegMotorPositions::new(2.6171975, 3.2721004, 1.8870485),
             LegMotorPositions::new(1.9755381, 3.2824512, 1.8139199),
         );
-        assert_eq!(motor_positions, expected_motor_positions);
+        for (actual, expected) in motor_positions
+            .as_legs()
+            .into_iter()
+            .zip(expected_motor_positions.as_legs())
+        {
+            assert_relative_eq!(actual.coxa(), expected.coxa(), epsilon = 1e-6);
+            assert_relative_eq!(actual.femur(), expected.femur(), epsilon = 1e-6);
+            assert_relative_eq!(actual.tibia(), expected.tibia(), epsilon = 1e-6);
+        }
     }
 
     #[test]

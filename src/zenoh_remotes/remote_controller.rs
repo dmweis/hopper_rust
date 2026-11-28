@@ -21,11 +21,13 @@ use crate::zenoh_remotes::topic_consts::{
 };
 use crate::{error::HopperError, motion_controller::walking::MoveCommand};
 use chrono::{DateTime, Utc};
+#[cfg(feature = "gilrs")]
 use gilrs::{GilrsBuilder, PowerInfo};
 use nalgebra::{UnitQuaternion, Vector2, Vector3};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use std::{collections::BTreeMap, sync::Arc};
+#[cfg(feature = "gilrs")]
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tracing::*;
 
@@ -129,6 +131,7 @@ pub async fn simple_zenoh_controller(
         .await
         .map_err(HopperError::ZenohError)?;
 
+    #[cfg(feature = "gilrs")]
     let mut controller_reader = start_controller_reader();
 
     let mut last_gamepad_message: Option<InputMessage> = None;
@@ -214,7 +217,12 @@ pub async fn simple_zenoh_controller(
                 let gamepad_message = gamepad_message.map_err(HopperError::ZenohError)?;
                 gamepad_controller.handle_gamepad_command_zenoh(gamepad_message, motion_controller, &mut last_gamepad_message).await?;
             }
-            controller_message = controller_reader.recv() => {
+            controller_message = async {
+                #[cfg(feature = "gilrs")]
+                { controller_reader.recv().await }
+                #[cfg(not(feature = "gilrs"))]
+                { std::future::pending::<Option<InputMessage>>().await }
+            } => {
                 trace!("got new controller message");
                 if let Some(controller_message) = controller_message {
                     gamepad_controller.handle_gamepad_command(controller_message, motion_controller, &mut last_gamepad_message).await?;
@@ -949,6 +957,7 @@ fn announce(announcement: String) {
 /// (seen on 6.18): the left paddle showed up as DPadLeft and the D-pad came out
 /// rotated (left/right acted as up/down). The kernel codes themselves are right,
 /// so these buttons are matched by code instead of trusting the gilrs mapping.
+#[cfg(any(feature = "gilrs", test))]
 fn steam_controller_button(code: u32) -> Option<Button> {
     match code {
         // BTN_GEAR_DOWN, kernels before the hid-steam rework (e.g. 6.1)
@@ -1061,6 +1070,7 @@ pub enum Button {
     RightPaddle,
 }
 
+#[cfg(feature = "gilrs")]
 impl Button {
     pub fn all_gilrs_buttons() -> &'static [gilrs::ev::Button] {
         &[
@@ -1087,6 +1097,7 @@ impl Button {
     }
 }
 
+#[cfg(feature = "gilrs")]
 impl From<gilrs::ev::Button> for Button {
     fn from(value: gilrs::ev::Button) -> Self {
         match value {
@@ -1127,6 +1138,7 @@ pub enum Axis {
     Unknown,
 }
 
+#[cfg(feature = "gilrs")]
 impl From<gilrs::ev::Axis> for Axis {
     fn from(value: gilrs::ev::Axis) -> Self {
         match value {
@@ -1354,6 +1366,7 @@ pub struct WalkingConfigMsg {
     pub body_rotation_step_deg: Option<f32>,
 }
 
+#[cfg(feature = "gilrs")]
 fn start_controller_reader() -> Receiver<InputMessage> {
     let (tx, rx) = channel(10);
     std::thread::spawn(move || {
@@ -1367,6 +1380,7 @@ fn start_controller_reader() -> Receiver<InputMessage> {
     rx
 }
 
+#[cfg(feature = "gilrs")]
 fn controller_reader(sender: &mut Sender<InputMessage>) -> HopperResult<()> {
     info!("Starting gamepad reader");
 
