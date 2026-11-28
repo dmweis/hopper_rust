@@ -575,6 +575,8 @@ pub struct GamepadMessage {
     name: String,
     button_down_event_counter: BTreeMap<Button, usize>,
     button_up_event_counter: BTreeMap<Button, usize>,
+    // zenoh-gamepad renamed this field to `button_down` in June 2024
+    #[serde(alias = "button_down")]
     button_pressed: BTreeMap<Button, bool>,
     axis_state: BTreeMap<Axis, f32>,
     connected: bool,
@@ -889,5 +891,36 @@ fn controller_reader(sender: &mut Sender<InputMessage>) -> HopperResult<()> {
         }
 
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input_message_json(button_state_field: &str) -> String {
+        format!(
+            r#"{{"gamepads":{{"0":{{"name":"Steam Controller","connected":true,
+            "last_event_time":"2026-11-28T02:42:15.098458386Z",
+            "button_down_event_counter":{{"South":4}},"button_up_event_counter":{{"South":4}},
+            "{button_state_field}":{{"South":true,"East":false}},
+            "axis_state":{{"LeftStickX":0.0,"LeftStickY":0.0}}}}}},
+            "time":"2026-11-28T02:42:42.388185908Z"}}"#
+        )
+    }
+
+    #[test]
+    fn parses_current_zenoh_gamepad_message() {
+        let message: InputMessage =
+            serde_json::from_str(&input_message_json("button_down")).unwrap();
+        assert!(is_button_down(Button::South, &message.gamepads[&0]));
+        assert!(!is_button_down(Button::East, &message.gamepads[&0]));
+    }
+
+    #[test]
+    fn parses_legacy_zenoh_gamepad_message() {
+        let message: InputMessage =
+            serde_json::from_str(&input_message_json("button_pressed")).unwrap();
+        assert!(is_button_down(Button::South, &message.gamepads[&0]));
     }
 }
