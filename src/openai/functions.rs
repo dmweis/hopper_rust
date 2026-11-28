@@ -10,6 +10,7 @@ use std::{
 use tracing::info;
 
 use crate::{
+    face_tracking::FaceTrackingService,
     ioc_container::IocContainer,
     motion_controller::{
         walking::{MoveCommand, DEFAULT_STEP_HEIGHT, FAST_STEP_TIME},
@@ -138,6 +139,51 @@ impl ChatGptFunction for HopperHighFiveFuncCallback {
             "high_fives_enabled": high_five_args.enable_high_fives
         });
         Ok(result)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HopperFaceTrackingFuncArgs {
+    /// look at faces with the camera
+    pub enable_face_tracking: bool,
+}
+
+pub struct HopperFaceTrackingFuncCallback;
+
+#[async_trait]
+impl ChatGptFunction for HopperFaceTrackingFuncCallback {
+    fn name(&self) -> String {
+        "enable_face_tracking".to_string()
+    }
+
+    fn description(&self) -> String {
+        "Enable face tracking. While it's on you turn your body to look at the face you see with your camera. Turn it off to look straight ahead again.".to_string()
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        json_schema_for_func_args::<HopperFaceTrackingFuncArgs>()
+    }
+
+    async fn call(&self, args: &str) -> anyhow::Result<serde_json::Value> {
+        let face_tracking_args: HopperFaceTrackingFuncArgs = serde_json::from_str(args)?;
+
+        // missing when Hopper was built without face tracking or it failed to start
+        let Some(face_tracking) = IocContainer::global_instance().get::<FaceTrackingService>()
+        else {
+            return Ok(json!({
+                "success": false,
+                "error": "face tracking is not available"
+            }));
+        };
+        info!(
+            active = face_tracking_args.enable_face_tracking,
+            "Setting face tracking from voice command"
+        );
+        face_tracking.set_active(face_tracking_args.enable_face_tracking);
+
+        Ok(json!({
+            "face_tracking_enabled": face_tracking_args.enable_face_tracking
+        }))
     }
 }
 

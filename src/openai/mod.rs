@@ -64,6 +64,8 @@ pub async fn start_openai_controller(
 
     chat_gpt_conversation.add_function(Arc::new(HopperHighFiveFuncCallback))?;
 
+    chat_gpt_conversation.add_function(Arc::new(HopperFaceTrackingFuncCallback))?;
+
     chat_gpt_conversation.add_function(Arc::new(FaceDisplayFuncCallback))?;
 
     chat_gpt_conversation.add_function(Arc::new(MoveCommandFunction))?;

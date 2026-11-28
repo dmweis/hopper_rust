@@ -82,6 +82,7 @@ Every frame the body turns 2° times how far the face is from the center of the 
 The eyes breathe red while there's no face, purple while following one, and blue once it's centered.
 Posing the body from the web remote or the Steam Controller takes over from face tracking until the pose ends.
 Turning face tracking off makes the body look straight ahead again and puts the eyes back.
+It's off whenever Hopper starts. Voice commands can turn it on and off too (the `enable_face_tracking` function).
 
 Face tracking needs OpenCV, so it's behind the `face_tracking` cargo feature and only builds on Linux.
 The Dockerfile builds a static OpenCV with only the modules it uses and links it into the hopper binary, so the robot doesn't need OpenCV installed.
