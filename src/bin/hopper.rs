@@ -6,7 +6,7 @@ use hopper_rust::{
     error::HopperError,
     high_five::HighFiveDetector,
     hopper_body_config, ik_controller,
-    imu::{start_imu_driver, OrientationStatus},
+    imu::{imu_enabled_from_env, start_imu_driver, OrientationStatus, IMU_ENABLE_ENV_VAR},
     ioc_container::IocContainer,
     lidar::start_lidar_driver,
     logging,
@@ -88,11 +88,21 @@ async fn main() -> Result<()> {
 
     start_monitoring_loop(zenoh_session.clone()).await?;
 
-    let orientation_status = if let Some(imu_config) = &app_config.imu {
-        start_imu_driver(imu_config, zenoh_session.clone()).await?
-    } else {
-        info!("No IMU configured");
-        OrientationStatus::default()
+    // the IMU is opt in, see IMU_ENABLE_ENV_VAR
+    let orientation_status = match (&app_config.imu, imu_enabled_from_env()) {
+        (Some(imu_config), true) => start_imu_driver(imu_config, zenoh_session.clone()).await?,
+        (Some(_), false) => {
+            info!("IMU disabled, set {IMU_ENABLE_ENV_VAR}=1 to enable it");
+            OrientationStatus::default()
+        }
+        (None, true) => {
+            warn!("{IMU_ENABLE_ENV_VAR} is set but no IMU is configured");
+            OrientationStatus::default()
+        }
+        (None, false) => {
+            info!("No IMU configured");
+            OrientationStatus::default()
+        }
     };
 
     let speech_service = SpeechService::new(

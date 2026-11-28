@@ -125,6 +125,24 @@ impl TiltDetector {
     }
 }
 
+/// The IMU is disabled by default. Set this env var to `1`/`true`/`yes`/`on` to enable it
+/// (it also needs an `imu` section in the config).
+pub const IMU_ENABLE_ENV_VAR: &str = "HOPPER_ENABLE_IMU";
+
+/// Whether the IMU was enabled through [`IMU_ENABLE_ENV_VAR`]
+pub fn imu_enabled_from_env() -> bool {
+    is_enabled_flag(std::env::var(IMU_ENABLE_ENV_VAR).ok().as_deref())
+}
+
+fn is_enabled_flag(value: Option<&str>) -> bool {
+    matches!(
+        value
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
 pub async fn start_imu_driver(
     config: &ImuConfig,
     zenoh_session: Arc<Session>,
@@ -219,6 +237,19 @@ mod tests {
     use super::*;
 
     const GRAVITY: f32 = 9.81;
+
+    #[test]
+    fn imu_flag_is_off_unless_explicitly_enabled() {
+        assert!(!is_enabled_flag(None));
+        assert!(!is_enabled_flag(Some("")));
+        assert!(!is_enabled_flag(Some("0")));
+        assert!(!is_enabled_flag(Some("false")));
+        assert!(!is_enabled_flag(Some("nope")));
+        assert!(is_enabled_flag(Some("1")));
+        assert!(is_enabled_flag(Some("true")));
+        assert!(is_enabled_flag(Some(" YES ")));
+        assert!(is_enabled_flag(Some("on")));
+    }
 
     fn test_detector() -> TiltDetector {
         TiltDetector {
