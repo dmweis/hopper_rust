@@ -11,3 +11,7 @@ docker_out/
 
 # Private notes, not for the public repo
 docs/
+
+# web interface
+web/node_modules/
+web/dist/

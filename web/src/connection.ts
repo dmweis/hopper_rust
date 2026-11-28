@@ -1,0 +1,81 @@
+import { signal } from "@preact/signals";
+import type { ClientMessage, Hello, ServerMessage, Status } from "./protocol";
+
+export type ConnectionState = "connecting" | "connected" | "disconnected";
+
+export const connectionState = signal<ConnectionState>("connecting");
+export const hello = signal<Hello | null>(null);
+export const status = signal<Status | null>(null);
+export const lastError = signal<string | null>(null);
+
+/** Server sends a status at least once a second, treat silence as a dead link */
+const STATUS_TIMEOUT_MS = 3000;
+
+let socket: WebSocket | null = null;
+let retryDelay = 500;
+let watchdog: number | undefined;
+const listeners = new Set<(state: ConnectionState) => void>();
+
+export function onConnectionChange(listener: (state: ConnectionState) => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function setState(state: ConnectionState) {
+  if (connectionState.value !== state) {
+    connectionState.value = state;
+    listeners.forEach((listener) => listener(state));
+  }
+}
+
+function resetWatchdog() {
+  window.clearTimeout(watchdog);
+  watchdog = window.setTimeout(() => {
+    // half open connection, e.g. after the phone slept. Start over.
+    socket?.close();
+  }, STATUS_TIMEOUT_MS);
+}
+
+export function connect() {
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${protocol}//${location.host}/ws`);
+  socket = ws;
+  setState("connecting");
+
+  ws.onopen = () => {
+    retryDelay = 500;
+    resetWatchdog();
+  };
+  ws.onmessage = (event) => {
+    resetWatchdog();
+    const message = JSON.parse(event.data) as ServerMessage;
+    switch (message.type) {
+      case "hello":
+        hello.value = message;
+        setState("connected");
+        break;
+      case "status":
+        status.value = message;
+        break;
+      case "error":
+        console.warn("Hopper:", message.message);
+        lastError.value = message.message;
+        break;
+    }
+  };
+  ws.onclose = () => {
+    if (socket !== ws) return;
+    socket = null;
+    window.clearTimeout(watchdog);
+    setState("disconnected");
+    window.setTimeout(connect, retryDelay);
+    retryDelay = Math.min(retryDelay * 2, 4000);
+  };
+}
+
+/** Returns false if not connected */
+export function send(message: ClientMessage): boolean {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify(message));
+  return true;
+}

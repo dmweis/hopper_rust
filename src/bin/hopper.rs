@@ -18,9 +18,12 @@ use hopper_rust::{
     openai::start_openai_controller,
     speech::SpeechService,
     utilities::RateTracker,
+    web,
     zenoh_remotes::{
         face_controller::start_face_controller,
-        remote_controller::{simple_zenoh_controller, MoveService},
+        remote_controller::{
+            simple_zenoh_controller, MoveService, STARTUP_COMPLIANCE_SLOPE, STARTUP_MOTOR_SPEED,
+        },
         speech_controller::start_speech_controller,
         topic_consts::{HOPPER_CONTROL_LOOP_RATE, HOPPER_MOTOR_RATE, HOPPER_POSE_FRAMES},
     },
@@ -157,8 +160,10 @@ async fn main() -> Result<()> {
 
     // TODO (David): Move to some settings system
     // also maybe tune...
-    ik_controller.set_compliance_slope(64).await?;
-    ik_controller.set_motor_speed(1023).await?;
+    ik_controller
+        .set_compliance_slope(STARTUP_COMPLIANCE_SLOPE)
+        .await?;
+    ik_controller.set_motor_speed(STARTUP_MOTOR_SPEED).await?;
 
     let motion_controller_rate_publisher = zenoh_session
         .declare_publisher(HOPPER_CONTROL_LOOP_RATE)
@@ -178,6 +183,20 @@ async fn main() -> Result<()> {
 
     let dance_service = motion_controller.create_dance_service();
     ioc_container.register(dance_service);
+
+    let (web_link, control_link) =
+        web::control_link(hopper_rust::zenoh_remotes::remote_controller::initial_control_status());
+    if app_config.web.enabled {
+        web::start_web_server(
+            &app_config.web,
+            web_link,
+            motion_controller.status_receiver(),
+            zenoh_session.clone(),
+        )
+        .await;
+    } else {
+        info!("Web interface disabled");
+    }
 
     #[cfg(target_os = "linux")]
     start_camera(zenoh_session.clone(), &app_config.camera).await?;
@@ -223,9 +242,14 @@ async fn main() -> Result<()> {
     let (move_service, receiver) = MoveService::new();
     ioc_container.register(move_service);
 
-    simple_zenoh_controller(&mut motion_controller, zenoh_session.clone(), receiver)
-        .await
-        .context("Controller reader failed")?;
+    simple_zenoh_controller(
+        &mut motion_controller,
+        zenoh_session.clone(),
+        receiver,
+        control_link,
+    )
+    .await
+    .context("Controller reader failed")?;
     info!("Controller stopped");
 
     motion_controller.set_body_state(motion_controller::BodyState::Grounded);
