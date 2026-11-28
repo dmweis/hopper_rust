@@ -2,6 +2,7 @@ use crate::body_controller::motor_controller::{HexapodCompliance, HexapodMotorSp
 use crate::error::HopperResult;
 use crate::hexapod::{HexapodTypes, LegFlags, TripodLegType};
 use crate::ioc_container::IocContainer;
+use crate::mapping_client::MappingClient;
 use crate::motion_controller::gait::{GaitConfig, GaitType};
 use crate::motion_controller::phoenix::PhoenixGaitTable;
 use crate::motion_controller::walking::{
@@ -9,6 +10,7 @@ use crate::motion_controller::walking::{
     FAST_STEP_TIME,
 };
 use crate::motion_controller::{self, SingleLegCommand};
+use crate::navigation::{Navigation, NavigationPhase, NavigationUpdate};
 use crate::sensors::Sensors;
 use crate::speech::SpeechService;
 use crate::web::protocol::{ControlStatus, Driver, DRIVE_TIMEOUT_MS};
@@ -94,6 +96,8 @@ pub async fn simple_zenoh_controller(
     zenoh_session: Arc<zenoh::Session>,
     mut move_command_receiver: tokio::sync::mpsc::Receiver<MoveCommand>,
     web_link: ControlLink,
+    mapping: Option<MappingClient>,
+    sensors: Sensors,
 ) -> anyhow::Result<()> {
     let ControlLink {
         commands: mut web_commands,
@@ -134,6 +138,7 @@ pub async fn simple_zenoh_controller(
         .publish_walking_config(&zenoh_session)
         .await?;
 
+    let motion_status = motion_controller.status_receiver();
     let mut web_watchdog = tokio::time::interval(Duration::from_millis(50));
     web_watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -142,6 +147,7 @@ pub async fn simple_zenoh_controller(
             sample = stance_subscriber.recv_async() => {
                 trace!("got new message");
                 let sample = sample.map_err(HopperError::ZenohError)?;
+                gamepad_controller.stop_navigation(motion_controller);
                 handle_stance_command(sample, motion_controller).await?;
             }
             sample = compliance_slope_subscriber.recv_async() => {
@@ -154,18 +160,54 @@ pub async fn simple_zenoh_controller(
             }
             sample = walking_config_subscriber.recv_async() => {
                 let sample = sample.map_err(HopperError::ZenohError)?;
+                gamepad_controller.stop_navigation(motion_controller);
                 gamepad_controller.handle_walking_config_update(sample).await?;
                 gamepad_controller.apply_walking_config(motion_controller);
                 gamepad_controller.publish_walking_config(&zenoh_session).await?;
             }
             Some(command) = web_commands.recv() => {
-                let config_changed = gamepad_controller.handle_web_command(command, motion_controller);
-                if config_changed {
-                    gamepad_controller.publish_walking_config(&zenoh_session).await?;
+                if let ControlCommand::NavigationStart { target, browser } = command {
+                    let now = Instant::now();
+                    let ready = motion_status.borrow().navigation_ready
+                        && !sensors.high_fives_active()
+                        && gamepad_controller.web_last_command.is_none()
+                        && !gamepad_controller.gamepad_has_priority()
+                        && !motion_controller.get_command().should_move();
+                    let observation = if sensors.lidar_active() {
+                        mapping.as_ref().and_then(|mapping| mapping.navigation(now))
+                    } else {
+                        None
+                    };
+                    gamepad_controller.navigation.start(target, browser, observation, ready, now);
+                    if gamepad_controller.navigation.active() && ready {
+                        motion_controller.clear_single_leg_command();
+                        motion_controller.set_transformation(gamepad_controller.neutral_translation(), Default::default());
+                    }
+                } else {
+                    gamepad_controller.stop_navigation(motion_controller);
+                    if gamepad_controller.handle_web_command(command, motion_controller) {
+                        gamepad_controller.publish_walking_config(&zenoh_session).await?;
+                    }
                 }
             }
             _ = web_watchdog.tick() => {
                 gamepad_controller.check_web_timeout(motion_controller);
+                if gamepad_controller.navigation.active() {
+                    let now = Instant::now();
+                    let observation = if sensors.lidar_active() {
+                        mapping.as_ref().and_then(|mapping| mapping.navigation(now))
+                    } else {
+                        None
+                    };
+                    let ready = motion_status.borrow().navigation_ready && !sensors.high_fives_active();
+                    match gamepad_controller.navigation.tick(observation, ready, now) {
+                        Some(NavigationUpdate::Walk(command, deadline)) => {
+                            motion_controller.set_navigation_command(command, deadline);
+                        }
+                        Some(NavigationUpdate::Stop) => motion_controller.set_command(MoveCommand::default()),
+                        None => {}
+                    }
+                }
             }
             gamepad_message = gamepad_subscriber.recv_async() => {
                 trace!("got new gamepad message");
@@ -180,6 +222,7 @@ pub async fn simple_zenoh_controller(
             }
             move_command = move_command_receiver.recv() => {
                 if let Some(move_command) = move_command {
+                    gamepad_controller.stop_navigation(motion_controller);
                     motion_controller.set_command(move_command);
                 }
             }
@@ -262,6 +305,7 @@ struct GamepadController {
     fast_walking: bool,
     /// When the web remote last sent a drive or pose command, `None` while it isn't driving
     web_last_command: Option<Instant>,
+    navigation: Navigation,
     /// When the Steam Controller last moved the robot
     gamepad_last_motion: Option<Instant>,
     compliance_slope: u8,
@@ -292,6 +336,7 @@ impl Default for GamepadController {
             last_gamepad_event_time: Utc::now(),
             fast_walking: false,
             web_last_command: None,
+            navigation: Navigation::default(),
             gamepad_last_motion: None,
             compliance_slope: STARTUP_COMPLIANCE_SLOPE,
             motor_speed: STARTUP_MOTOR_SPEED,
@@ -309,7 +354,9 @@ impl GamepadController {
         let gamepad_moving = self
             .gamepad_last_motion
             .is_some_and(|time| time.elapsed() < GAMEPAD_PRIORITY);
-        let driver = if self.web_last_command.is_some() {
+        let driver = if self.navigation.active() {
+            Driver::Navigation
+        } else if self.web_last_command.is_some() {
             Driver::Web
         } else if gamepad_moving {
             Driver::Gamepad
@@ -321,6 +368,7 @@ impl GamepadController {
             fast_walking: self.fast_walking,
             height_offset_m: self.height_offset,
             driver,
+            navigation: self.navigation.status.clone(),
             compliance_slope: self.compliance_slope,
             motor_speed: self.motor_speed,
         }
@@ -363,6 +411,12 @@ impl GamepadController {
         Vector3::new(0.0, 0.0, -self.height_offset)
     }
 
+    fn stop_navigation(&mut self, controller: &mut motion_controller::MotionController) {
+        if self.navigation.stop(NavigationPhase::Stopped) {
+            controller.set_command(MoveCommand::default());
+        }
+    }
+
     /// Stop walking and go back to the neutral pose
     fn stop_web(&mut self, controller: &mut motion_controller::MotionController) {
         self.web_last_command = None;
@@ -398,6 +452,7 @@ impl GamepadController {
         }
 
         match command {
+            ControlCommand::NavigationStart { .. } => unreachable!("handled by the control loop"),
             ControlCommand::Drive { x, y, yaw } => {
                 if self.gamepad_has_priority() {
                     return false;
@@ -700,6 +755,20 @@ impl GamepadController {
         let lt_down = is_button_down(Button::LeftTrigger2, gamepad_message);
         let rt_down = is_button_down(Button::RightTrigger2, gamepad_message);
 
+        if lb_down
+            || rb_down
+            || lt_down
+            || rt_down
+            || a_pressed
+            || b_pressed
+            || x_pressed
+            || y_pressed
+            || select_pressed
+            || start_pressed
+        {
+            self.stop_navigation(controller);
+        }
+
         // the Steam Controller takes over from the web remote as soon as it moves the robot
         if lb_down || rb_down || lt_down || rt_down {
             self.gamepad_last_motion = Some(Instant::now());
@@ -830,8 +899,8 @@ impl GamepadController {
                 self.single_leg_foot,
                 Vector3::new(x, y, z),
             ));
-        } else if self.web_last_command.is_none() {
-            // idle, unless the web remote is driving
+        } else if self.web_last_command.is_none() && !self.navigation.active() {
+            // Leave the movement command alone when the web remote or navigator owns it.
             controller.clear_single_leg_command();
             controller.set_transformation(self.neutral_translation(), Default::default());
             controller.set_command(self.move_command(0.0, 0.0, 0.0));

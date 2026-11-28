@@ -115,17 +115,18 @@ const state = {
     fast_walking: false,
     height_offset_m: 0,
     driver: "idle",
+    navigation: { phase: "idle", target: null },
     compliance_slope: 64,
     motor_speed: 1023,
   },
-  motion: { body_state: "grounded", voltage: 12.1, loop_rate_hz: 50 },
+  motion: { body_state: "grounded", navigation_ready: false, voltage: 12.1, loop_rate_hz: 50 },
   lidar_active: false,
   high_fives_active: false,
   mapping: { online: true, status: null },
   wake_word_listening: true,
 };
 
-// Pretend mapping service: a 6 x 4 m room with a box in it. Hopper walks in a loop.
+// Pretend mapping service: a 6 x 4 m room with a box in it.
 const room = [];
 for (let x = -1; x <= 5; x += 0.05) room.push([x, -1], [x, 3]);
 for (let y = -1; y <= 3; y += 0.05) room.push([-1, y], [5, y]);
@@ -287,9 +288,18 @@ const mapsMessage = () => ({
   maps: [...savedMaps].sort(([a], [b]) => a.localeCompare(b)).map(([map_id, points]) => ({ map_id, point_count: points.length })),
 });
 
-const { driver: _driver, ...defaults } = structuredClone(state.control);
+const { driver: _driver, navigation: _navigation, ...defaults } = structuredClone(state.control);
 
 let lastDrive = null;
+let navigationOwner = null;
+let navigationHeartbeat = 0;
+function finishNavigation(phase) {
+  if (!navigationOwner) return;
+  navigationOwner = null;
+  state.control.navigation.phase = phase;
+  state.control.driver = "idle";
+  broadcast();
+}
 const clients = new Set();
 const broadcast = () => {
   updateMapping();
@@ -305,7 +315,18 @@ setInterval(() => {
   }
   if (!state.lidar_active || mapper.mode === "idle") return;
   const t = (Date.now() - mapper.started) / 1000;
-  const pose = { x_m: 2 + 1.8 * Math.cos(t / 6), y_m: 1 + 1.2 * Math.sin(t / 6), yaw_rad: t / 6 + Math.PI / 2 };
+  const pose = mapper.mode === "mapping"
+    ? { x_m: 2 + 1.8 * Math.cos(t / 6), y_m: 1 + 1.2 * Math.sin(t / 6), yaw_rad: t / 6 + Math.PI / 2 }
+    : mapper.last_pose ?? { x_m: 1, y_m: 0, yaw_rad: 0 };
+  if (navigationOwner) {
+    const { x_m, y_m } = state.control.navigation.target;
+    const distance = Math.hypot(x_m - pose.x_m, y_m - pose.y_m);
+    if (distance <= 0.15) finishNavigation("arrived");
+    else {
+      pose.x_m += 0.05 * (x_m - pose.x_m) / distance;
+      pose.y_m += 0.05 * (y_m - pose.y_m) / distance;
+    }
+  }
   const acquiring = t < 2;
   if (!acquiring) mapper.last_pose = pose;
   if (mapper.mode === "mapping") {
@@ -317,6 +338,7 @@ setInterval(() => {
   const message = JSON.stringify({
     type: "mapping_pose",
     pose: {
+      service_instance_id: mapper.instance,
       tracker_generation: mapper.generation,
       mode: mapper.mode,
       map_id: mapper.map_id,
@@ -324,12 +346,14 @@ setInterval(() => {
       status: acquiring ? "rejected" : "accepted",
       pose: mapper.last_pose,
       rejection: acquiring ? "global_ambiguous" : null,
+      navigation: !acquiring && mapper.mode === "localization" ? { clearance_mm: Array(24).fill(500) } : undefined,
     },
   });
   clients.forEach((client) => client.send(message));
 }, 200);
 
 setInterval(() => {
+  if (navigationOwner && Date.now() - navigationHeartbeat > 800) finishNavigation("stopped");
   if (lastDrive && Date.now() - lastDrive > DRIVE_TIMEOUT_MS) {
     console.log("dead man's switch: stopping");
     lastDrive = null;
@@ -371,20 +395,44 @@ server.on("connection", (socket) => {
   socket.on("message", (data) => {
     const message = JSON.parse(String(data));
     const { type, ...body } = message;
-    if (type !== "drive" && type !== "pose") console.log(type, body);
+    if (type !== "drive" && type !== "pose" && type !== "navigation_keepalive") console.log(type, body);
     switch (type) {
       case "drive":
       case "pose":
+        finishNavigation("stopped");
         if (!lastDrive) console.log(type, body);
         lastDrive = Date.now();
         state.control.driver = "web";
         break;
       case "stop":
+        finishNavigation("stopped");
         lastDrive = null;
         state.control.driver = "idle";
         break;
       case "body_state":
+        finishNavigation("stopped");
         state.motion.body_state = body.state;
+        state.motion.navigation_ready = body.state === "standing";
+        break;
+      case "navigation_start": {
+        if (navigationOwner) break;
+        const { target } = body;
+        const phase = mapperStatus().tracking === "tracking" && target.map_id === mapper.map_id
+          && target.tracker_generation === mapper.generation && target.service_instance_id === mapper.instance
+          ? "walking" : "tracking_unavailable";
+        state.control.navigation = { phase, target };
+        if (phase === "walking") {
+          navigationOwner = socket;
+          navigationHeartbeat = Date.now();
+          state.control.driver = "navigation";
+        }
+        break;
+      }
+      case "navigation_keepalive":
+        if (navigationOwner === socket) navigationHeartbeat = Date.now();
+        return;
+      case "navigation_release":
+        if (navigationOwner === socket) finishNavigation("stopped");
         break;
       case "walking_config": {
         const { phoenix_gait_tables: tables = {}, ...rest } = body;
@@ -413,10 +461,12 @@ server.on("connection", (socket) => {
         Object.assign(state.control, structuredClone(defaults));
         break;
       case "set_lidar":
+        if (!body.active) finishNavigation("tracking_unavailable");
         state.lidar_active = body.active;
         if (!body.active) state.high_fives_active = false;
         break;
       case "set_high_fives":
+        if (body.active) finishNavigation("robot_busy");
         state.high_fives_active = body.active;
         if (body.active) state.lidar_active = true;
         break;
@@ -426,6 +476,7 @@ server.on("connection", (socket) => {
       case "mapping": {
         // the robot answers once the service does
         const error = mappingCommand(body.command);
+        if (!error && ["idle", "start_mapping", "localize"].includes(body.command.op)) finishNavigation("tracking_unavailable");
         setTimeout(() => {
           socket.send(JSON.stringify({ type: "mapping_reply", op: body.command.op, error }));
           if (!error && ["save_map", "delete_map"].includes(body.command.op)) socket.send(JSON.stringify(mapsMessage()));
@@ -438,7 +489,7 @@ server.on("connection", (socket) => {
         break;
       case "mapping_get_map": {
         const points = body.map_id ? savedMaps.get(body.map_id) : mapper.mode === "mapping" ? mapper.points : savedMaps.get(mapper.map_id);
-        if (points?.length >= 30) socket.send(JSON.stringify({ type: "mapping_map", map_id: body.map_id ?? null, points: points.flat().map(rounded) }));
+        if (points?.length >= 30) socket.send(JSON.stringify({ type: "mapping_map", map_id: body.map_id ?? null, request_id: body.request_id, points: points.flat().map(rounded) }));
         else socket.send(JSON.stringify({ type: "mapping_reply", op: "get_map", error: { code: body.map_id ? "map_not_found" : "map_uninitialized", message: "no map" } }));
         break;
       }
@@ -448,6 +499,7 @@ server.on("connection", (socket) => {
   socket.on("close", () => {
     console.log("browser disconnected");
     clients.delete(socket);
+    if (navigationOwner === socket) finishNavigation("stopped");
   });
 });
 console.log(`Mock Hopper on ws://localhost:${PORT}/ws`);

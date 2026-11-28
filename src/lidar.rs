@@ -97,8 +97,7 @@ pub async fn start_lidar_driver(
     tokio::spawn(async move {
         let mut scan_counter = 0;
         let mut high_give_detector = high_give_detector;
-        while let Some(mut scan) = scan_receiver.recv().await {
-            let capture_time = SystemTime::now();
+        while let Some((capture_time, mut scan)) = scan_receiver.recv().await {
             scan_counter += 1;
 
             if scan_counter % 80 == 0 {
@@ -151,6 +150,8 @@ pub async fn start_lidar_driver(
     Ok(lidar_service_controller)
 }
 
+type CapturedScan = (SystemTime, Vec<ScanPoint>);
+
 fn system_time_to_proto_time(time: &SystemTime) -> Timestamp {
     let duration = time
         .duration_since(UNIX_EPOCH)
@@ -164,7 +165,7 @@ fn system_time_to_proto_time(time: &SystemTime) -> Timestamp {
 fn start_lidar_driver_internal(
     port: &str,
     start_with_lidar_running: bool,
-) -> anyhow::Result<(Receiver<Vec<ScanPoint>>, LidarServiceController)> {
+) -> anyhow::Result<(Receiver<CapturedScan>, LidarServiceController)> {
     let (scan_sender, scan_receiver) = channel(10);
     let lidar_service_controller = LidarServiceController::new(start_with_lidar_running);
     thread::spawn({
@@ -185,7 +186,7 @@ fn start_lidar_driver_internal(
 
 fn lidar_loop(
     port: &str,
-    scan_sender: Sender<Vec<ScanPoint>>,
+    scan_sender: Sender<CapturedScan>,
     lidar_service_controller: LidarServiceController,
 ) -> anyhow::Result<()> {
     let mut lidar = RplidarDevice::open_port(port)?;
@@ -202,7 +203,7 @@ fn lidar_loop(
                 }
                 match lidar.grab_scan() {
                     Ok(scan) => {
-                        scan_sender.blocking_send(scan)?;
+                        scan_sender.blocking_send((SystemTime::now(), scan))?;
                     }
                     Err(err) => match err {
                         RposError::OperationTimeout => continue,

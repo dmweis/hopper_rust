@@ -57,6 +57,7 @@ pub enum BodyState {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct MotionStatus {
     pub body_state: BodyState,
+    pub navigation_ready: bool,
     /// Mean servo voltage, read while not walking
     pub voltage: Option<f32>,
     /// Control loop ticks per second
@@ -67,6 +68,7 @@ impl Default for MotionStatus {
     fn default() -> Self {
         Self {
             body_state: BodyState::Grounded,
+            navigation_ready: false,
             voltage: None,
             loop_rate_hz: None,
         }
@@ -121,7 +123,16 @@ impl MotionController {
     }
 
     pub fn set_command(&mut self, command: MoveCommand) {
+        self.set_move_command(command, None);
+    }
+
+    pub(crate) fn set_navigation_command(&mut self, command: MoveCommand, deadline: Instant) {
+        self.set_move_command(command, Some(deadline));
+    }
+
+    fn set_move_command(&mut self, command: MoveCommand, deadline: Option<Instant>) {
         self.command.move_command = command;
+        self.command.move_deadline = deadline;
         self.command_sender.send(self.command.clone()).unwrap();
     }
 
@@ -247,6 +258,7 @@ impl MotionControllerService {
 #[derive(Debug, Clone, Default)]
 struct MotionControllerCommand {
     move_command: MoveCommand,
+    move_deadline: Option<Instant>,
     linear_translation: Vector3<f32>,
     body_rotation: UnitQuaternion<f32>,
     single_leg_mode_command: Option<SingleLegCommand>,
@@ -703,7 +715,7 @@ impl MotionControllerLoop {
         let mut interval = time::interval(TICK_DURATION);
         interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         loop {
-            self.publish_status();
+            self.publish_status(false);
             match self.command_receiver.try_recv() {
                 Ok(Some(command)) => self.command = command,
                 Err(_) => {
@@ -738,8 +750,9 @@ impl MotionControllerLoop {
                         continue;
                     }
                     BlockingCommand::SetBodyState(new_body_state) => {
+                        self.publish_status(true);
                         self.handle_body_state_transition(new_body_state).await?;
-                        // no need to continue here
+                        continue;
                     }
                 }
             }
@@ -778,12 +791,23 @@ impl MotionControllerLoop {
                 // only do high fives if standing
                 let high_five_command = self.high_five_receiver.try_recv();
                 if let Ok(high_five_command) = high_five_command {
+                    self.publish_status(true);
                     HighFiveDetector::execute_high_five(
                         &mut self.ik_controller,
                         self.base_relaxed.to_owned(),
                         high_five_command,
                     )
                     .await?;
+                    continue;
+                }
+
+                if self
+                    .command
+                    .move_deadline
+                    .is_some_and(|time| Instant::now() >= time)
+                {
+                    self.command.move_command = MoveCommand::default();
+                    self.command.move_deadline = None;
                 }
 
                 if let Some(single_leg_command) = self.command.single_leg_mode_command {
@@ -875,6 +899,7 @@ impl MotionControllerLoop {
                         self.dance_moves.pop_front()
                     };
                     if let Some(dance_move) = dance_move {
+                        self.publish_status(true);
                         let transformed_relaxed = self.transformed_relaxed();
                         Choreographer::new(&mut self.ik_controller, transformed_relaxed)?
                             .execute_move(dance_move)
@@ -900,9 +925,12 @@ impl MotionControllerLoop {
     /// Share the current state with [`MotionController::status_receiver`]
     ///
     /// Only notifies receivers when something changed.
-    fn publish_status(&self) {
+    fn publish_status(&self, busy: bool) {
         let status = MotionStatus {
             body_state: self.current_body_state,
+            navigation_ready: self.current_body_state == BodyState::Standing
+                && !busy
+                && !self.orientation_status.is_upside_down(),
             voltage: self.last_voltage,
             loop_rate_hz: self.last_loop_rate,
         };

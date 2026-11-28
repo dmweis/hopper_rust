@@ -11,8 +11,10 @@ pub mod protocol;
 mod server;
 
 use crate::motion_controller::{BodyState, DanceMove};
+use crate::navigation::NavigationTarget;
 use crate::zenoh_remotes::remote_controller::WalkingConfigMsg;
 use protocol::ControlStatus;
+use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 
 pub use server::start_web_server;
@@ -36,6 +38,10 @@ pub enum ControlCommand {
         yaw: f32,
     },
     Stop,
+    NavigationStart {
+        target: NavigationTarget,
+        browser: watch::Receiver<Instant>,
+    },
     BodyState(BodyState),
     WalkingConfig(WalkingConfigMsg),
     SpeedMode {

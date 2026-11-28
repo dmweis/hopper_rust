@@ -111,7 +111,7 @@ function isTyping(target: EventTarget | null) {
 /** Keyboard driving, page visibility and connection handling. Call once. */
 export function installDriveHandlers() {
   window.addEventListener("keydown", (event) => {
-    if (isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.defaultPrevented || isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
     const key = event.key.toLowerCase();
     if (key === " " || key === "escape") {
       event.preventDefault();

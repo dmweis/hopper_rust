@@ -4,7 +4,7 @@
 export type BodyState = "standing" | "grounded" | "folded";
 export type GaitId = string;
 export type GaitEngine = "original" | "phase" | "phoenix";
-export type Driver = "idle" | "web" | "gamepad";
+export type Driver = "idle" | "web" | "gamepad" | "navigation";
 /** Dance moves are opaque, send back the id from Hello as is */
 export type DanceId = unknown;
 
@@ -116,11 +116,13 @@ export interface Status {
     fast_walking: boolean;
     height_offset_m: number;
     driver: Driver;
+    navigation: NavigationStatus;
     compliance_slope: number;
     motor_speed: number;
   };
   motion: {
     body_state: BodyState;
+    navigation_ready: boolean;
     voltage: number | null;
     loop_rate_hz: number | null;
   };
@@ -138,6 +140,30 @@ export interface Status {
 
 export type MappingMode = "idle" | "mapping" | "localization";
 export type TrackingState = "idle" | "waiting_for_scans" | "acquiring" | "tracking" | "lost";
+
+export interface MapPoint {
+  x_m: number;
+  y_m: number;
+}
+
+export interface NavigationMap {
+  service_instance_id: string;
+  tracker_generation: number;
+  map_id: string;
+}
+
+export interface NavigationTarget extends MapPoint, NavigationMap {
+  attempt_id: number;
+}
+
+export type NavigationPhase =
+  | "idle" | "walking" | "waiting_for_clearance" | "arrived" | "blocked" | "stalled"
+  | "stopped" | "tracking_unavailable" | "robot_busy" | "goal_out_of_range";
+
+export interface NavigationStatus {
+  phase: NavigationPhase;
+  target: NavigationTarget | null;
+}
 
 export interface MappingStatus {
   service_instance_id: string;
@@ -202,6 +228,8 @@ export interface MapPose {
 }
 
 export interface MappingPose {
+  service_instance_id: string;
+  navigation?: { clearance_mm: number[] };
   tracker_generation: number;
   mode: MappingMode;
   map_id: string | null;
@@ -237,7 +265,7 @@ export type ServerMessage =
   | { type: "mapping_pose"; pose: MappingPose }
   | { type: "mapping_maps"; maps: MapSummary[] }
   /** points are x0, y0, x1, y1, ... in meters. map_id is null for the map in use. */
-  | { type: "mapping_map"; map_id: string | null; points: number[] }
+  | { type: "mapping_map"; map_id: string | null; request_id?: number; points: number[] }
   | { type: "mapping_reply"; op: MappingCommand["op"] | "list_maps" | "get_map"; error: MappingError | null };
 
 /** All stick values are -1 to 1 */
@@ -271,4 +299,7 @@ export type ClientMessage =
   | { type: "mapping"; command: MappingCommand }
   | { type: "mapping_list_maps" }
   /** map_id left out for the map in use */
-  | { type: "mapping_get_map"; map_id?: string };
+  | { type: "mapping_get_map"; map_id?: string; request_id?: number }
+  | { type: "navigation_start"; target: NavigationTarget }
+  | { type: "navigation_keepalive" }
+  | { type: "navigation_release" };

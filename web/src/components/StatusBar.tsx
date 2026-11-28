@@ -2,7 +2,7 @@ import { connectionState, hello, status } from "../connection";
 import { driving } from "../drive";
 
 const BODY_STATE = { standing: "Standing", grounded: "Sitting", folded: "Folded" };
-const DRIVER = { idle: "Idle", web: "Web driving", gamepad: "Gamepad driving" };
+const DRIVER = { idle: "Idle", web: "Web driving", gamepad: "Gamepad driving", navigation: "Map navigation" };
 
 export function StatusBar() {
   const state = connectionState.value;

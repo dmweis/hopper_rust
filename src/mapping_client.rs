@@ -7,6 +7,7 @@
 
 use crate::configuration::MappingConfig;
 use crate::error::HopperError;
+use crate::navigation::{NavigationPose, Observation};
 use crate::sensors::Sensors;
 use anyhow::{anyhow, Context};
 use serde::{Deserialize, Serialize};
@@ -16,11 +17,11 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
 use tracing::*;
-use zenoh::{bytes::Encoding, sample::SampleKind, Session};
+use zenoh::{bytes::Encoding, handlers::RingChannel, sample::SampleKind, Session};
 
 /// Building the search grid for a large map takes a while on the Raspberry Pi
 const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -217,6 +218,26 @@ impl MappingClient {
         self.pose.clone()
     }
 
+    pub(crate) fn navigation(&self, now: Instant) -> Option<Observation> {
+        let status = self.status.borrow();
+        let tracking = status.status.as_ref()?;
+        if !status.online
+            || tracking.get("mode")?.as_str()? != "localization"
+            || tracking.get("tracking")?.as_str()? != "tracking"
+        {
+            return None;
+        }
+        let pose = self.pose.borrow();
+        let observation = NavigationPose::deserialize(pose.as_deref()?)
+            .ok()?
+            .observation(now)?;
+        let map = &observation.map;
+        (tracking.get("service_instance_id")?.as_str()? == map.service_instance_id
+            && tracking.get("tracker_generation")?.as_u64()? == map.tracker_generation
+            && tracking.get("map_id")?.as_str()? == map.map_id)
+            .then_some(observation)
+    }
+
     pub async fn command(&self, command: &MappingCommand) -> Result<Value, MappingError> {
         #[derive(Serialize)]
         struct Request<'a> {
@@ -389,6 +410,7 @@ pub async fn start_mapping_client(
         .map_err(HopperError::ZenohError)?;
     let pose_subscriber = zenoh_session
         .declare_subscriber(format!("{prefix}/pose"))
+        .with(RingChannel::new(1))
         .await
         .map_err(HopperError::ZenohError)?;
 
