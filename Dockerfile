@@ -1,3 +1,11 @@
+# Web interface. The output is plain files, so build it on the host platform.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
 FROM balenalib/raspberrypi3-64-debian AS chef
 
 WORKDIR /app
@@ -45,6 +53,8 @@ RUN cargo chef cook --release --recipe-path recipe.json
 
 # Now copy code
 COPY . .
+# build.rs embeds the web interface into the binary
+COPY --from=web /web/dist web/dist
 
 # Build
 RUN cargo build \

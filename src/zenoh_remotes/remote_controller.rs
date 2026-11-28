@@ -1,6 +1,6 @@
 use crate::body_controller::motor_controller::{HexapodCompliance, HexapodMotorSpeed};
 use crate::error::HopperResult;
-use crate::hexapod::LegFlags;
+use crate::hexapod::{HexapodTypes, LegFlags, TripodLegType};
 use crate::high_five::HighFiveServiceController;
 use crate::ioc_container::IocContainer;
 use crate::lidar::LidarServiceController;
@@ -11,6 +11,8 @@ use crate::motion_controller::walking::{
 };
 use crate::motion_controller::{self, SingleLegCommand};
 use crate::speech::SpeechService;
+use crate::web::protocol::{ControlStatus, Driver, DRIVE_TIMEOUT_MS};
+use crate::web::{ControlCommand, ControlLink};
 use crate::zenoh_remotes::topic_consts::{
     BODY_MOTOR_SPEED_SUBSCRIBER, COMPLIANCE_SLOPE_SUBSCRIBER, HOPPER_WALKING_CONFIG_PUBLISHER,
     REMOTE_CONTROL_SUBSCRIBER, STANCE_SUBSCRIBER, WALKING_CONFIG_SUBSCRIBER,
@@ -20,7 +22,7 @@ use chrono::{DateTime, Utc};
 use gilrs::{GilrsBuilder, PowerInfo};
 use nalgebra::{UnitQuaternion, Vector2, Vector3};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tracing::*;
@@ -78,11 +80,25 @@ impl MoveService {
     }
 }
 
+/// Robot stops walking if the web remote is quiet for this long while driving
+const WEB_DRIVE_TIMEOUT: Duration = Duration::from_millis(DRIVE_TIMEOUT_MS);
+/// Web remote can't drive for this long after the Steam Controller moved the robot
+const GAMEPAD_PRIORITY: Duration = Duration::from_secs(1);
+/// Compliance slope and motor speed set in `bin/hopper.rs` at startup
+pub const STARTUP_COMPLIANCE_SLOPE: u8 = 64;
+pub const STARTUP_MOTOR_SPEED: u16 = 1023;
+
+/// Remote control loop for the Steam Controller, zenoh topics and the web remote
 pub async fn simple_zenoh_controller(
     motion_controller: &mut motion_controller::MotionController,
     zenoh_session: Arc<zenoh::Session>,
     mut move_command_receiver: tokio::sync::mpsc::Receiver<MoveCommand>,
+    web_link: ControlLink,
 ) -> anyhow::Result<()> {
+    let ControlLink {
+        commands: mut web_commands,
+        status: control_status,
+    } = web_link;
     info!("Starting simple zenoh controller");
     let stance_subscriber = zenoh_session
         .declare_subscriber(STANCE_SUBSCRIBER)
@@ -118,6 +134,9 @@ pub async fn simple_zenoh_controller(
         .publish_walking_config(&zenoh_session)
         .await?;
 
+    let mut web_watchdog = tokio::time::interval(Duration::from_millis(50));
+    web_watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
     loop {
         tokio::select! {
             sample = stance_subscriber.recv_async() => {
@@ -136,7 +155,17 @@ pub async fn simple_zenoh_controller(
             sample = walking_config_subscriber.recv_async() => {
                 let sample = sample.map_err(HopperError::ZenohError)?;
                 gamepad_controller.handle_walking_config_update(sample).await?;
+                gamepad_controller.apply_walking_config(motion_controller);
                 gamepad_controller.publish_walking_config(&zenoh_session).await?;
+            }
+            Some(command) = web_commands.recv() => {
+                let config_changed = gamepad_controller.handle_web_command(command, motion_controller);
+                if config_changed {
+                    gamepad_controller.publish_walking_config(&zenoh_session).await?;
+                }
+            }
+            _ = web_watchdog.tick() => {
+                gamepad_controller.check_web_timeout(motion_controller);
             }
             gamepad_message = gamepad_subscriber.recv_async() => {
                 trace!("got new gamepad message");
@@ -159,6 +188,14 @@ pub async fn simple_zenoh_controller(
                 break;
             }
         }
+        let status = gamepad_controller.control_status();
+        control_status.send_if_modified(|current| {
+            let changed = *current != status;
+            if changed {
+                *current = status;
+            }
+            changed
+        });
     }
     info!("Exiting control loop");
     Ok(())
@@ -223,6 +260,12 @@ struct GamepadController {
     height_offset: f32,
     last_gamepad_event_time: DateTime<Utc>,
     fast_walking: bool,
+    /// When the web remote last sent a drive or pose command, `None` while it isn't driving
+    web_last_command: Option<Instant>,
+    /// When the Steam Controller last moved the robot
+    gamepad_last_motion: Option<Instant>,
+    compliance_slope: u8,
+    motor_speed: u16,
 }
 
 impl Default for GamepadController {
@@ -248,11 +291,258 @@ impl Default for GamepadController {
             height_offset: 0.0,
             last_gamepad_event_time: Utc::now(),
             fast_walking: false,
+            web_last_command: None,
+            gamepad_last_motion: None,
+            compliance_slope: STARTUP_COMPLIANCE_SLOPE,
+            motor_speed: STARTUP_MOTOR_SPEED,
         }
     }
 }
 
+/// Status before the remote control loop starts, for [`crate::web::control_link`]
+pub fn initial_control_status() -> ControlStatus {
+    GamepadController::default().control_status()
+}
+
 impl GamepadController {
+    fn control_status(&self) -> ControlStatus {
+        let gamepad_moving = self
+            .gamepad_last_motion
+            .is_some_and(|time| time.elapsed() < GAMEPAD_PRIORITY);
+        let driver = if self.web_last_command.is_some() {
+            Driver::Web
+        } else if gamepad_moving {
+            Driver::Gamepad
+        } else {
+            Driver::Idle
+        };
+        ControlStatus {
+            walking: self.walking_config.to_msg(),
+            fast_walking: self.fast_walking,
+            height_offset_m: self.height_offset,
+            driver,
+            compliance_slope: self.compliance_slope,
+            motor_speed: self.motor_speed,
+        }
+    }
+
+    fn gamepad_has_priority(&self) -> bool {
+        self.gamepad_last_motion
+            .is_some_and(|time| time.elapsed() < GAMEPAD_PRIORITY)
+    }
+
+    /// Send gait and gait config to the motion controller. Only sends changes.
+    fn apply_walking_config(&self, controller: &mut motion_controller::MotionController) {
+        controller.set_gait(self.walking_config.gait);
+        controller.set_gait_config(self.walking_config.gait_config);
+    }
+
+    fn set_fast_walking(&mut self, fast: bool) {
+        self.fast_walking = fast;
+        if fast {
+            self.walking_config.max_step_distance_m = FAST_STEP_DISTANCE;
+            self.walking_config.step_time = FAST_STEP_TIME;
+        } else {
+            self.walking_config.max_step_distance_m = DEFAULT_STEP_DISTANCE;
+            self.walking_config.step_time = DEFAULT_STEP_TIME;
+        }
+    }
+
+    fn move_command(&self, x: f32, y: f32, yaw: f32) -> MoveCommand {
+        MoveCommand::with_optional_fields(
+            Vector2::new(x, y),
+            yaw,
+            self.walking_config.step_time,
+            self.walking_config.step_height_m,
+            self.walking_config.aggressive_leg_lift,
+        )
+    }
+
+    /// Body translation for standing at the current height offset
+    fn neutral_translation(&self) -> Vector3<f32> {
+        Vector3::new(0.0, 0.0, -self.height_offset)
+    }
+
+    /// Stop walking and go back to the neutral pose
+    fn stop_web(&mut self, controller: &mut motion_controller::MotionController) {
+        self.web_last_command = None;
+        controller.clear_single_leg_command();
+        controller.set_transformation(self.neutral_translation(), Default::default());
+        controller.set_command(self.move_command(0.0, 0.0, 0.0));
+    }
+
+    /// Dead man's switch: stop if the web remote stopped sending while driving
+    fn check_web_timeout(&mut self, controller: &mut motion_controller::MotionController) {
+        if self
+            .web_last_command
+            .is_some_and(|time| time.elapsed() > WEB_DRIVE_TIMEOUT)
+        {
+            warn!("Web remote stopped sending drive commands. Stopping");
+            self.stop_web(controller);
+        }
+    }
+
+    /// Returns true if the walking config changed
+    fn handle_web_command(
+        &mut self,
+        command: ControlCommand,
+        controller: &mut motion_controller::MotionController,
+    ) -> bool {
+        // NaN and out of range stick values become 0 and the range limits
+        fn stick(value: f32) -> f32 {
+            if value.is_finite() {
+                value.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+
+        match command {
+            ControlCommand::Drive { x, y, yaw } => {
+                if self.gamepad_has_priority() {
+                    return false;
+                }
+                let step = self.walking_config.max_step_distance_m;
+                let yaw_rate = self.walking_config.max_yaw_rate_deg.to_radians();
+                if self.web_last_command.is_none() {
+                    info!("Web remote driving");
+                }
+                controller.clear_single_leg_command();
+                controller.set_transformation(self.neutral_translation(), Default::default());
+                controller.set_command(self.move_command(
+                    stick(x) * step,
+                    stick(y) * step,
+                    stick(yaw) * yaw_rate,
+                ));
+                self.web_last_command = Some(Instant::now());
+            }
+            ControlCommand::Pose {
+                x,
+                y,
+                z,
+                roll,
+                pitch,
+                yaw,
+            } => {
+                if self.gamepad_has_priority() {
+                    return false;
+                }
+                // same ranges and directions as the Steam Controller pose modes
+                // (the translation moves the feet, so it's opposite to the body)
+                let translation = Vector3::new(-stick(x), -stick(y), -stick(z)) * 0.05
+                    + self.neutral_translation();
+                let rotation = UnitQuaternion::from_euler_angles(
+                    (stick(roll) * 10.0).to_radians(),
+                    -(stick(pitch) * 10.0).to_radians(),
+                    (stick(yaw) * 10.0).to_radians(),
+                );
+                controller.clear_single_leg_command();
+                controller.set_command(self.move_command(0.0, 0.0, 0.0));
+                controller.set_transformation(translation, rotation);
+                self.web_last_command = Some(Instant::now());
+            }
+            ControlCommand::Stop => {
+                info!("Web remote stop");
+                self.stop_web(controller);
+            }
+            ControlCommand::BodyState(state) => {
+                info!(?state, "Web remote setting body state");
+                controller.set_body_state(state);
+            }
+            ControlCommand::WalkingConfig(config) => {
+                let previous_gait = self.walking_config.gait;
+                let previous_balance = self.walking_config.gait_config.balance;
+                self.walking_config.update_from_msg(config);
+                // speak like the Steam Controller does for the same changes
+                let mut announcements = vec![];
+                if self.walking_config.gait != previous_gait {
+                    announcements.push(gait_announcement(self.walking_config.gait));
+                }
+                if self.walking_config.gait_config.balance != previous_balance {
+                    announcements.push(balance_announcement(
+                        self.walking_config.gait_config.balance,
+                    ));
+                }
+                if !announcements.is_empty() {
+                    announce(announcements.join(" "));
+                }
+                info!(
+                    "Web remote updated walking config: {:?}",
+                    self.walking_config
+                );
+                self.apply_walking_config(controller);
+                return true;
+            }
+            ControlCommand::SpeedMode { fast } => {
+                info!(fast, "Web remote setting walking speed");
+                if fast != self.fast_walking {
+                    announce(speed_announcement(fast));
+                }
+                self.set_fast_walking(fast);
+                return true;
+            }
+            ControlCommand::HeightOffset(height_offset) => {
+                self.set_height_offset(height_offset, controller);
+                info!("Web remote set height offset to {}", self.height_offset);
+            }
+            ControlCommand::Dance(dance) => {
+                info!(?dance, "Web remote starting dance");
+                controller.start_sequence(dance);
+            }
+            ControlCommand::ComplianceSlope(slope) => {
+                info!(slope, "Web remote setting compliance slope");
+                self.set_compliance_slope(slope, controller);
+            }
+            ControlCommand::MotorSpeed(speed) => {
+                info!(speed, "Web remote setting motor speed");
+                self.set_motor_speed(speed, controller);
+            }
+            ControlCommand::ResetSettings => {
+                info!("Web remote resetting settings to defaults");
+                self.walking_config = WalkingConfig::default();
+                self.fast_walking = false;
+                self.apply_walking_config(controller);
+                self.set_height_offset(0.0, controller);
+                self.set_compliance_slope(STARTUP_COMPLIANCE_SLOPE, controller);
+                self.set_motor_speed(STARTUP_MOTOR_SPEED, controller);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn set_height_offset(
+        &mut self,
+        height_offset: f32,
+        controller: &mut motion_controller::MotionController,
+    ) {
+        self.height_offset = height_offset.clamp(-0.03, 0.05);
+        // while driving the next drive or pose command picks it up
+        if self.web_last_command.is_none() && !self.gamepad_has_priority() {
+            controller.set_transformation(self.neutral_translation(), Default::default());
+        }
+    }
+
+    fn set_compliance_slope(
+        &mut self,
+        slope: u8,
+        controller: &mut motion_controller::MotionController,
+    ) {
+        self.compliance_slope = slope;
+        let leg = TripodLegType::new(slope, slope, slope);
+        controller.set_body_compliance_slpe(HexapodTypes::new(leg, leg, leg, leg, leg, leg));
+    }
+
+    fn set_motor_speed(
+        &mut self,
+        speed: u16,
+        controller: &mut motion_controller::MotionController,
+    ) {
+        self.motor_speed = speed;
+        let leg = TripodLegType::new(speed, speed, speed);
+        controller.set_body_motor_speed(HexapodTypes::new(leg, leg, leg, leg, leg, leg));
+    }
+
     async fn handle_walking_config_update(
         &mut self,
         message: zenoh::sample::Sample,
@@ -410,6 +700,14 @@ impl GamepadController {
         let lt_down = is_button_down(Button::LeftTrigger2, gamepad_message);
         let rt_down = is_button_down(Button::RightTrigger2, gamepad_message);
 
+        // the Steam Controller takes over from the web remote as soon as it moves the robot
+        if lb_down || rb_down || lt_down || rt_down {
+            self.gamepad_last_motion = Some(Instant::now());
+            if self.web_last_command.take().is_some() {
+                info!("Steam Controller took over from the web remote");
+            }
+        }
+
         if a_pressed {
             info!("Setting stance to standing");
             controller.set_body_state(motion_controller::BodyState::Standing);
@@ -436,24 +734,8 @@ impl GamepadController {
         }
         // left paddle cycles walking speed
         if left_paddle_pressed {
-            self.fast_walking = !self.fast_walking;
-            let announcement = if self.fast_walking {
-                self.walking_config.max_step_distance_m = FAST_STEP_DISTANCE;
-                self.walking_config.step_time = FAST_STEP_TIME;
-                "Fast walking mode!"
-            } else {
-                self.walking_config.max_step_distance_m = DEFAULT_STEP_DISTANCE;
-                self.walking_config.step_time = DEFAULT_STEP_TIME;
-                "Regular walking mode!"
-            };
-            info!(announcement);
-            tokio::spawn(async move {
-                _ = IocContainer::global_instance()
-                    .service::<SpeechService>()
-                    .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice(announcement)
-                    .await;
-            });
+            self.set_fast_walking(!self.fast_walking);
+            announce(speed_announcement(self.fast_walking));
         }
 
         // right paddle cycles walking gaits
@@ -461,31 +743,13 @@ impl GamepadController {
             let gait = self.walking_config.gait.next();
             self.walking_config.gait = gait;
             info!("Switching gait to {:?}", gait);
-            tokio::spawn(async move {
-                _ = IocContainer::global_instance()
-                    .service::<SpeechService>()
-                    .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice(&format!("{} gait!", gait.display_name()))
-                    .await;
-            });
+            announce(gait_announcement(gait));
         }
         // left stick click toggles balance mode
         if left_thumb_pressed {
             let balance = !self.walking_config.gait_config.balance;
             self.walking_config.gait_config.balance = balance;
-            let announcement = if balance {
-                "Balance on!"
-            } else {
-                "Balance off!"
-            };
-            info!(announcement);
-            tokio::spawn(async move {
-                _ = IocContainer::global_instance()
-                    .service::<SpeechService>()
-                    .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice(announcement)
-                    .await;
-            });
+            announce(balance_announcement(balance));
         }
 
         // Steam button switches between the same gait on the phase based engine
@@ -499,28 +763,21 @@ impl GamepadController {
                         "Steam button: switching gait from {:?} to {:?}",
                         current, gait
                     );
-                    format!("{} gait!", gait.display_name())
+                    gait_announcement(gait)
                 }
                 None => {
                     info!(
                         "Steam button: {:?} has no counterpart on the other engine",
                         current
                     );
-                    format!("{} has no other version!", current.display_name())
+                    format!("{} has no other version", current.display_name())
                 }
             };
-            tokio::spawn(async move {
-                _ = IocContainer::global_instance()
-                    .service::<SpeechService>()
-                    .expect("Failed to get speech service")
-                    .say_eleven_with_default_voice(&announcement)
-                    .await;
-            });
+            announce(announcement);
         }
 
-        // only send updates if something changed
-        controller.set_gait(self.walking_config.gait);
-        controller.set_gait_config(self.walking_config.gait_config);
+        // only sends updates if something changed
+        self.apply_walking_config(controller);
 
         if lb_down {
             // translation mode
@@ -573,24 +830,48 @@ impl GamepadController {
                 self.single_leg_foot,
                 Vector3::new(x, y, z),
             ));
-        } else {
+        } else if self.web_last_command.is_none() {
+            // idle, unless the web remote is driving
             controller.clear_single_leg_command();
-            controller.set_transformation(
-                Vector3::new(0.0, 0.0, -self.height_offset),
-                Default::default(),
-            );
-            controller.set_command(MoveCommand::with_optional_fields(
-                Vector2::zeros(),
-                0.0,
-                self.walking_config.step_time,
-                self.walking_config.step_height_m,
-                self.walking_config.aggressive_leg_lift,
-            ));
+            controller.set_transformation(self.neutral_translation(), Default::default());
+            controller.set_command(self.move_command(0.0, 0.0, 0.0));
         }
 
         *last_input_message = Some(input_message);
         Ok(())
     }
+}
+
+fn speed_announcement(fast: bool) -> String {
+    if fast {
+        "Fast walking mode"
+    } else {
+        "Regular walking mode"
+    }
+    .to_owned()
+}
+
+fn gait_announcement(gait: GaitType) -> String {
+    format!("{} gait", gait.display_name())
+}
+
+fn balance_announcement(balance: bool) -> String {
+    if balance { "Balance on" } else { "Balance off" }.to_owned()
+}
+
+/// Say something without blocking the control loop
+fn announce(announcement: String) {
+    info!(announcement);
+    tokio::spawn(async move {
+        match IocContainer::global_instance().service::<SpeechService>() {
+            Ok(speech) => {
+                if let Err(error) = speech.say_eleven_with_default_voice(&announcement).await {
+                    warn!(%error, "Failed to announce");
+                }
+            }
+            Err(error) => warn!(%error, "No speech service to announce with"),
+        }
+    });
 }
 
 /// Steam Controller buttons gilrs gets wrong, by gilrs event code (0x10000 + linux key code).
@@ -821,6 +1102,22 @@ impl Default for WalkingConfig {
 }
 
 impl WalkingConfig {
+    /// Every field set
+    pub fn to_msg(&self) -> WalkingConfigMsg {
+        WalkingConfigMsg {
+            max_step_distance_m: Some(self.max_step_distance_m),
+            step_time_ms: Some(self.step_time.as_millis() as u32),
+            step_height_m: Some(self.step_height_m),
+            max_yaw_rate_deg: Some(self.max_yaw_rate_deg),
+            aggressive_leg_lift: Some(self.aggressive_leg_lift),
+            gait: Some(self.gait),
+            balance: Some(self.gait_config.balance),
+            balance_strength: Some(self.gait_config.balance_strength),
+            swing_scale: Some(self.gait_config.swing_scale),
+            vertical_lift: Some(self.gait_config.vertical_lift),
+        }
+    }
+
     pub fn update_from_msg(&mut self, msg: WalkingConfigMsg) {
         if let Some(max_step_distance_m) = msg.max_step_distance_m {
             self.max_step_distance_m = max_step_distance_m;
@@ -855,28 +1152,29 @@ impl WalkingConfig {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+/// Walking settings, fields left out stay as they are
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
 pub struct WalkingConfigMsg {
     #[serde(default)]
-    max_step_distance_m: Option<f32>,
+    pub max_step_distance_m: Option<f32>,
     #[serde(default)]
-    step_time_ms: Option<u32>,
+    pub step_time_ms: Option<u32>,
     #[serde(default)]
-    step_height_m: Option<f32>,
+    pub step_height_m: Option<f32>,
     #[serde(default)]
-    max_yaw_rate_deg: Option<f32>,
+    pub max_yaw_rate_deg: Option<f32>,
     #[serde(default)]
-    aggressive_leg_lift: Option<bool>,
+    pub aggressive_leg_lift: Option<bool>,
     #[serde(default)]
-    gait: Option<GaitType>,
+    pub gait: Option<GaitType>,
     #[serde(default)]
-    balance: Option<bool>,
+    pub balance: Option<bool>,
     #[serde(default)]
-    balance_strength: Option<f32>,
+    pub balance_strength: Option<f32>,
     #[serde(default)]
-    swing_scale: Option<f32>,
+    pub swing_scale: Option<f32>,
     #[serde(default)]
-    vertical_lift: Option<f32>,
+    pub vertical_lift: Option<f32>,
 }
 
 fn start_controller_reader() -> Receiver<InputMessage> {

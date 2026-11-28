@@ -42,6 +42,20 @@ install-dependencies:
 install-dependencies-macos:
 	brew install protobuf
 
+.PHONY: web
+web:
+	cd web && npm ci && npm run build
+
+# Web interface against the robot: HOPPER=http://hopper:8080 make web-dev
+# or against a fake robot: run `make web-mock` in another terminal first
+.PHONY: web-dev
+web-dev:
+	cd web && npm run dev
+
+.PHONY: web-mock
+web-mock:
+	cd web && npm run mock
+
 .PHONY: build-docker
 build-docker:
 	rm -rf docker_out

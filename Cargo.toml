@@ -127,6 +127,9 @@ prost-types = "0.11.9"
 futures-util = "^0.3.30"
 tokio-tungstenite = {version = "0.29", features = ["native-tls"]}
 
+# web interface
+axum = {version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "json"]}
+
 # Video4Linux is Linux-only (the target device is a Raspberry Pi).
 # Gated by target so the rest of the project still builds on macOS/dev machines.
 [target.'cfg(target_os = "linux")'.dependencies]

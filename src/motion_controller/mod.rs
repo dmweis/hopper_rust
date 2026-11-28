@@ -30,7 +30,12 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use tokio::{spawn, sync::mpsc::Receiver, task::JoinHandle, time};
+use tokio::{
+    spawn,
+    sync::{mpsc::Receiver, watch},
+    task::JoinHandle,
+    time,
+};
 use tracing::*;
 
 use choreographer::Choreographer;
@@ -39,7 +44,7 @@ use gait::{GaitConfig, GaitType};
 use gait_selector::GaitSelector;
 use walking::*;
 
-pub use choreographer::DanceMove;
+pub use choreographer::{DanceMove, LiftedLeg};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -50,10 +55,31 @@ pub enum BodyState {
     Folded = 2,
 }
 
+/// What the control loop is doing, for showing on remotes
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct MotionStatus {
+    pub body_state: BodyState,
+    /// Mean servo voltage, read while not walking
+    pub voltage: Option<f32>,
+    /// Control loop ticks per second
+    pub loop_rate_hz: Option<f32>,
+}
+
+impl Default for MotionStatus {
+    fn default() -> Self {
+        Self {
+            body_state: BodyState::Grounded,
+            voltage: None,
+            loop_rate_hz: None,
+        }
+    }
+}
+
 pub struct MotionController {
     command_sender: last_message_channel::Sender<MotionControllerCommand>,
     blocking_command_sender: mpsc::Sender<BlockingCommand>,
     command: MotionControllerCommand,
+    status_receiver: watch::Receiver<MotionStatus>,
     _handle: JoinHandle<anyhow::Result<()>>,
 }
 
@@ -68,6 +94,7 @@ impl MotionController {
         let command = MotionControllerCommand::default();
 
         let (blocking_command_sender, blocking_command_receiver) = mpsc::channel();
+        let (status_sender, status_receiver) = watch::channel(MotionStatus::default());
 
         let motion_controller_loop = MotionControllerLoop::new(
             ik_controller,
@@ -76,6 +103,7 @@ impl MotionController {
             control_loop_rate_tracker,
             high_five_receiver,
             orientation_status,
+            status_sender,
         )
         .await?;
 
@@ -84,8 +112,14 @@ impl MotionController {
             command_sender,
             blocking_command_sender,
             command,
+            status_receiver,
             _handle: handle,
         })
+    }
+
+    /// Body state, voltage and loop rate reported by the control loop
+    pub fn status_receiver(&self) -> watch::Receiver<MotionStatus> {
+        self.status_receiver.clone()
     }
 
     pub fn set_command(&mut self, command: MoveCommand) {
@@ -292,6 +326,9 @@ struct MotionControllerLoop {
     last_abduction_speech: Option<Instant>,
     gait_engine: GaitSelector,
     last_gait_tick: Instant,
+    status_sender: watch::Sender<MotionStatus>,
+    last_voltage: Option<f32>,
+    last_loop_rate: Option<f32>,
 }
 
 impl MotionControllerLoop {
@@ -302,6 +339,7 @@ impl MotionControllerLoop {
         control_loop_rate_tracker: RateTracker,
         high_five_receiver: Receiver<HighFiveCommand>,
         orientation_status: OrientationStatus,
+        status_sender: watch::Sender<MotionStatus>,
     ) -> HopperResult<Self> {
         let last_written_pose = with_timeout(
             STARTUP_SERVO_READ_TIMEOUT,
@@ -331,6 +369,9 @@ impl MotionControllerLoop {
             last_abduction_speech: None,
             gait_engine: GaitSelector::new(GaitType::default()),
             last_gait_tick: Instant::now(),
+            status_sender,
+            last_voltage: None,
+            last_loop_rate: None,
         })
     }
 
@@ -663,6 +704,7 @@ impl MotionControllerLoop {
         let mut interval = time::interval(TICK_DURATION);
         interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         loop {
+            self.publish_status();
             match self.command_receiver.try_recv() {
                 Ok(Some(command)) => self.command = command,
                 Err(_) => {
@@ -720,7 +762,8 @@ impl MotionControllerLoop {
                 match self.ik_controller.read_mean_voltage().await {
                     Ok(voltage) => {
                         // TODO(David): Figure out a better way to propagate this
-                        tracing::debug!("Voltage is {}", voltage)
+                        tracing::debug!("Voltage is {}", voltage);
+                        self.last_voltage = Some(voltage);
                     }
                     Err(error) => {
                         error!(?error, "Failed to read voltage: {:?}", error);
@@ -839,9 +882,29 @@ impl MotionControllerLoop {
             }
             if let Some(report) = self.control_loop_rate_tracker.report().await? {
                 debug!(?report, "motor move rate");
+                self.last_loop_rate = Some(report.fps);
             }
         }
         Ok(())
+    }
+
+    /// Share the current state with [`MotionController::status_receiver`]
+    ///
+    /// Only notifies receivers when something changed.
+    fn publish_status(&self) {
+        let status = MotionStatus {
+            body_state: self.current_body_state,
+            voltage: self.last_voltage,
+            loop_rate_hz: self.last_loop_rate,
+        };
+        self.status_sender.send_if_modified(|current| {
+            if *current != status {
+                *current = status;
+                true
+            } else {
+                false
+            }
+        });
     }
 
     /// Advance the phase based gait engine by one tick

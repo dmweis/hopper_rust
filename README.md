@@ -86,6 +86,44 @@ z_put -k hopper/openai/simple/text/command \
   -v 'Reply with "Hopper check passed". Keep the robot still and do not call tools.'
 ```
 
+## Web interface
+
+The hopper binary serves a remote control page on port 8080, made for phones: open `http://hopper:8080` (over the local network or Tailscale).
+On an iPhone, *Add to Home Screen* gives it a full screen app.
+
+* **Drive**: left stick walks, right stick turns. *Pose* mode shifts and tilts the body instead. Stand, sit and fold, regular and fast speed.
+  On a laptop: WASD or the arrow keys walk, Q and E turn, Space stops.
+* **Settings**: gait and every walking setting from the table below, body height, servo compliance and speed, and a button that resets them all to the startup defaults.
+  Settings aren't saved, so restarting the service also resets them.
+* **Actions**: moves and dances, face color and animation, sounds and speech, lidar and high fives.
+
+Safety:
+
+* The browser repeats drive commands while a stick is held. If they stop for 400 ms (connection lost, phone locked, tab hidden) or the browser that was driving disconnects, Hopper stops walking.
+* Letting go of the sticks stops the robot. On a laptop, Space or Escape also stops it and ignores input until every key is released.
+* The Steam Controller keeps working. It takes over as soon as it moves the robot, and settings changed in either one apply to both.
+  Changing the gait, speed or balance from the page announces it out loud, like the Steam Controller does.
+
+Configure it in `settings.yaml`:
+
+```yaml
+web:
+  enabled: true
+  listen: "0.0.0.0:8080"
+```
+
+The frontend lives in `web/` (Preact, TypeScript, Vite). `make build-docker` builds it, and `build.rs` embeds `web/dist` in the binary.
+For working on it locally, with Node installed:
+
+```shell
+make web-mock   # fake robot on port 8090, logs what the page sends
+make web-dev    # http://localhost:5173, proxies to the fake robot
+HOPPER=http://hopper:8080 make web-dev   # or to the real robot
+make web        # build web/dist, then cargo build embeds it
+```
+
+The messages are defined in `src/web/protocol.rs` and mirrored in `web/src/protocol.ts`.
+
 ## Configuring walking over Zenoh
 
 Run these commands on Hopper, for example in an SSH session.

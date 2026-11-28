@@ -10,3 +10,5 @@ tmp/*
 *.mcap
 Makefile
 scripts/
+web/node_modules/
+web/dist/

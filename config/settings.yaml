@@ -27,3 +27,6 @@ camera:
 openai:
   api_key: "API_KEY"
   wakeword_topic_prefix: "hopper_wakeword"
+web:
+  enabled: true
+  listen: "0.0.0.0:8080"
