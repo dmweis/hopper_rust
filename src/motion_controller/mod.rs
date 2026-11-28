@@ -1,6 +1,7 @@
 mod choreographer;
 pub mod folding;
 pub mod gait;
+mod gait_selector;
 pub mod phoenix;
 pub mod stance;
 #[cfg(feature = "visualizer")]
@@ -34,7 +35,8 @@ use tracing::*;
 
 use choreographer::Choreographer;
 use folding::FoldingManager;
-use gait::{GaitConfig, GaitEngine, GaitType};
+use gait::{GaitConfig, GaitType};
+use gait_selector::GaitSelector;
 use walking::*;
 
 pub use choreographer::DanceMove;
@@ -280,7 +282,7 @@ struct MotionControllerLoop {
     last_hardware_error_sound_player: Instant,
     orientation_status: OrientationStatus,
     last_abduction_speech: Option<Instant>,
-    gait_engine: GaitEngine,
+    gait_engine: GaitSelector,
     last_gait_tick: Instant,
 }
 
@@ -315,7 +317,7 @@ impl MotionControllerLoop {
             last_hardware_error_sound_player: Instant::now(),
             orientation_status,
             last_abduction_speech: None,
-            gait_engine: GaitEngine::new(GaitType::default()),
+            gait_engine: GaitSelector::new(GaitType::default()),
             last_gait_tick: Instant::now(),
         })
     }

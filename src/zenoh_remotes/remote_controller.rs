@@ -356,6 +356,8 @@ impl GamepadController {
             gamepad_message,
             last_gamepad_message,
         );
+        let mode_pressed =
+            was_button_pressed_since_last_time(Button::Mode, gamepad_message, last_gamepad_message);
 
         if lt_pressed {
             self.single_leg_foot = self.feet_iterator.next().unwrap();
@@ -486,6 +488,22 @@ impl GamepadController {
             });
         }
 
+        // Steam button switches between the same gait on the phase based engine
+        // and the Phoenix port, for comparing them
+        if mode_pressed {
+            if let Some(gait) = self.walking_config.gait.engine_counterpart() {
+                self.walking_config.gait = gait;
+                info!("Switching gait to {:?}", gait);
+                tokio::spawn(async move {
+                    _ = IocContainer::global_instance()
+                        .service::<SpeechService>()
+                        .expect("Failed to get speech service")
+                        .say_eleven_with_default_voice(&format!("{} gait!", gait.display_name()))
+                        .await;
+                });
+            }
+        }
+
         // only send updates if something changed
         controller.set_gait(self.walking_config.gait);
         controller.set_gait_config(self.walking_config.gait_config);
@@ -584,6 +602,8 @@ fn steam_controller_button(code: u32) -> Option<Button> {
         66083 => Some(Button::DPadRight),
         // BTN_THUMB: left trackpad click, sent along with every D-pad press
         65825 => Some(Button::Unknown),
+        // BTN_MODE: Steam button
+        65852 => Some(Button::Mode),
         // BTN_THUMBL: left stick click
         65853 => Some(Button::LeftThumb),
         // BTN_THUMBR: right trackpad click
@@ -1011,6 +1031,7 @@ mod tests {
     #[test]
     fn maps_steam_dpad_by_kernel_code() {
         assert_eq!(steam_controller_button(66080), Some(Button::DPadUp));
+        assert_eq!(steam_controller_button(65852), Some(Button::Mode));
         assert_eq!(steam_controller_button(65853), Some(Button::LeftThumb));
         assert_eq!(steam_controller_button(65854), Some(Button::RightThumb));
         assert_eq!(steam_controller_button(66081), Some(Button::DPadDown));
