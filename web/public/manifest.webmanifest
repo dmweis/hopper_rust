@@ -1,0 +1,12 @@
+{
+  "name": "Hopper",
+  "short_name": "Hopper",
+  "display": "standalone",
+  "background_color": "#101214",
+  "theme_color": "#101214",
+  "start_url": "/",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}
