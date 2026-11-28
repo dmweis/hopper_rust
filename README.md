@@ -71,14 +71,31 @@ with `imu.serial_port: /dev/hopper_imu` and the old `[0.0, 0.0, 1.0]` axis
 automatically use the face default. To configure a different mounting, remove
 the old `imu.serial_port` setting and set `imu.up_axis` explicitly.
 
-## Configuring walking over Zenoh
+## Test OpenAI without the wake word
+
+Run these on Hopper with the Zenoh 0.11 CLI. The CLI discovers Hopper's loopback port with multicast scouting. Start the subscriber in one shell to see the reply and conversation history.
 
 ```shell
-z_put -k "hopper/command/simple/walking_config" --connect tcp/hopper:7447 -v "max_step_distance_m: 0.03"
-z_put -k "hopper/command/simple/walking_config" --connect tcp/hopper:7447 -v "step_time_ms: 400"
+z_sub --raw -k hopper/openai/diagnostics/history
+```
 
-z_sub -k hopper/status/simple/walking_config --raw --connect tcp/hopper:7447
+Send a text command from another shell.
 
-z_sub -k hopper/tracing/full --raw --connect tcp/hopper:7447
+```shell
+z_put -k hopper/openai/simple/text/command \
+  -v 'Reply with "Hopper check passed". Keep the robot still and do not call tools.'
+```
+
+## Configuring walking over Zenoh
+
+Run these commands on Hopper, for example in an SSH session.
+
+```shell
+z_put -k "hopper/command/simple/walking_config" -v "max_step_distance_m: 0.03"
+z_put -k "hopper/command/simple/walking_config" -v "step_time_ms: 400"
+
+z_sub -k hopper/status/simple/walking_config --raw
+
+z_sub -k hopper/tracing/full --raw
 
 ```

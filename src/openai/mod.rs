@@ -20,7 +20,7 @@ use crate::{
 use self::{conversation_handler::ChatGptConversation, events::*, functions::*};
 
 
-const MODEL_NAME: &str = "gpt-4o-2024-05-13";
+const MODEL_NAME: &str = "gpt-5.6-luna";
 
 const SYSTEM_PROMPT: &str = "You are a hexapod pet robot. Your name is Hopper. \
 You can perform physical actions such as dance, sit, stand up by calling functions. \

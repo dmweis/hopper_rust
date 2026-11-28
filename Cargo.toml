@@ -99,8 +99,7 @@ dynamixel-driver = {branch = "clearing_fix_again", git = "https://github.com/dmw
 rplidar_driver = {git = "https://github.com/dmweis/rplidar_driver", branch = "main"}
 
 # openai
-async-openai = {version = "0.18.3"}
-# async-openai = {git = "https://github.com/dmweis/async-openai", branch = "main"}
+async-openai = {version = "0.43", features = ["audio", "chat-completion"]}
 
 serialport = {version = "4.9", default-features = false}
 
