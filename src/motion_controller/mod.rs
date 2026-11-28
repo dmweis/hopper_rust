@@ -326,6 +326,8 @@ struct MotionControllerLoop {
     last_abduction_speech: Option<Instant>,
     gait_engine: GaitSelector,
     last_gait_tick: Instant,
+    /// Gait engine stopped and the feet are still sliding to the idle pose
+    settling_after_gait: bool,
     status_sender: watch::Sender<MotionStatus>,
     last_voltage: Option<f32>,
     last_loop_rate: Option<f32>,
@@ -369,6 +371,7 @@ impl MotionControllerLoop {
             last_abduction_speech: None,
             gait_engine: GaitSelector::new(GaitType::default()),
             last_gait_tick: Instant::now(),
+            settling_after_gait: false,
             status_sender,
             last_voltage: None,
             last_loop_rate: None,
@@ -859,13 +862,23 @@ impl MotionControllerLoop {
                     self.shift_transformation();
                     // we can do transformations here
                     let transformed_pose = self.transformed_relaxed();
-                    if self.last_written_pose != transformed_pose {
-                        self.ik_controller
-                            .move_to_positions(&transformed_pose)
-                            .await?;
-                        self.last_written_pose = transformed_pose;
+                    let (pose, settling) = idle_pose(
+                        &self.last_written_pose,
+                        &transformed_pose,
+                        self.settling_after_gait,
+                    );
+                    self.settling_after_gait = settling;
+                    if self.last_written_pose != pose {
+                        self.ik_controller.move_to_positions(&pose).await?;
+                        self.last_written_pose = pose;
                     }
-                    if let Some(dance_move) = self.dance_moves.pop_front() {
+                    // dances start from the idle pose
+                    let dance_move = if self.settling_after_gait {
+                        None
+                    } else {
+                        self.dance_moves.pop_front()
+                    };
+                    if let Some(dance_move) = dance_move {
                         let transformed_relaxed = self.transformed_relaxed();
                         Choreographer::new(&mut self.ik_controller, transformed_relaxed)?
                             .execute_move(dance_move)
@@ -916,6 +929,7 @@ impl MotionControllerLoop {
             self.gait_engine.is_active() && self.gait_engine.positions() != self.last_written_pose;
         if !self.gait_engine.is_active() || engine_out_of_sync {
             info!("Starting {:?} gait", self.gait_engine.gait());
+            self.settling_after_gait = false;
             self.gait_engine.start(&self.last_written_pose);
             self.last_gait_tick = Instant::now() - TICK_DURATION;
         }
@@ -932,9 +946,12 @@ impl MotionControllerLoop {
 
         if !self.gait_engine.is_active() {
             info!("Gait engine stopped");
-            // legs are back in neutral. Original tripod doesn't need to reset them.
+            // Legs are back in neutral, or within the home limits of the Phoenix gaits.
+            // The idle code slides them the rest of the way.
+            // Original tripod doesn't need to reset them.
             self.lrl_reset = true;
             self.rlr_reset = true;
+            self.settling_after_gait = true;
         }
         Ok(())
     }
@@ -991,6 +1008,24 @@ impl MotionControllerLoop {
 }
 
 /// Fail with [`HopperError::ServoBusTimeout`] if `future` takes longer than `duration`
+/// Pose to write while standing still
+///
+/// Normally the transformed relaxed pose right away, it only changes as fast as
+/// the body transformation does. Right after the gait engine stops the feet can be
+/// a few millimeters off it, those slide there at [`MAX_MOVE`] per tick instead of jumping.
+/// Returns the pose and whether the feet are still settling.
+fn idle_pose(
+    last_written: &LegPositions,
+    target: &LegPositions,
+    settling: bool,
+) -> (LegPositions, bool) {
+    if !settling {
+        return (*target, false);
+    }
+    let (pose, _) = last_written.move_towards(target, &MAX_MOVE);
+    (pose, pose != *target)
+}
+
 async fn with_timeout<T>(
     duration: Duration,
     future: impl std::future::Future<Output = HopperResult<T>>,
@@ -1090,6 +1125,34 @@ mod tests {
         })
         .await;
         assert!(matches!(result, Err(HopperError::GenericIkError)));
+    }
+
+    #[test]
+    fn idle_pose_follows_target_unless_settling() {
+        let target = *stance::relaxed_stance();
+        let off = target.transform(Vector3::new(0.01, 0.0, 0.0), UnitQuaternion::identity());
+        assert_eq!(idle_pose(&off, &target, false), (target, false));
+    }
+
+    #[test]
+    fn idle_pose_slides_feet_after_gait_stops() {
+        let target = *stance::relaxed_stance();
+        let mut pose = target.transform(
+            Vector3::new(0.005, -0.003, 0.0),
+            UnitQuaternion::from_euler_angles(0.0, 0.0, 5.0_f32.to_radians()),
+        );
+        let mut settling = true;
+        let mut ticks = 0;
+        while settling {
+            let (next, still_settling) = idle_pose(&pose, &target, settling);
+            assert!(next.longest_distance(&pose) <= MAX_MOVE + 1e-6);
+            pose = next;
+            settling = still_settling;
+            ticks += 1;
+            assert!(ticks < 100, "never settled");
+        }
+        assert!(ticks > 5);
+        assert_eq!(pose, target);
     }
 
     #[test]
