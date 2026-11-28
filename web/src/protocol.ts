@@ -126,9 +126,95 @@ export interface Status {
   };
   /** null when the robot has no lidar */
   lidar_active: boolean | null;
+  /** null when the robot has no lidar */
+  high_fives_active: boolean | null;
+  /** null when the mapping client is turned off in Hopper's settings */
+  mapping: MappingServiceStatus | null;
 }
 
-export type ServerMessage = Hello | Status | { type: "error"; message: string };
+// Mapping service, see the hopper-lidar-mapping README for the full API
+
+export type MappingMode = "idle" | "mapping" | "localization";
+export type TrackingState = "idle" | "waiting_for_scans" | "acquiring" | "tracking" | "lost";
+
+export interface MappingStatus {
+  service_instance_id: string;
+  tracker_generation: number;
+  mode: MappingMode;
+  map_id: string | null;
+  unsaved_changes: boolean;
+  tracking: TrackingState;
+  scan_age_ms: number | null;
+  pose_age_ms: number | null;
+  pose_stale: boolean;
+  last_scan_status: "initialized" | "accepted" | "rejected" | null;
+  last_quality: MatchQuality | null;
+  consecutive_rejections: number;
+  map_points: number;
+  map_at_capacity: boolean;
+  scan_drops: number;
+  invalid_scans: number;
+}
+
+export interface MatchQuality {
+  scan_points: number;
+  inliers: number;
+  overlap: number;
+  rmse_m: number | null;
+  iterations: number;
+}
+
+export interface MappingServiceStatus {
+  online: boolean;
+  /** null until the service sends its first status */
+  status: MappingStatus | null;
+}
+
+/** LiDAR pose in the map frame */
+export interface MapPose {
+  x_m: number;
+  y_m: number;
+  yaw_rad: number;
+}
+
+export interface MappingPose {
+  tracker_generation: number;
+  mode: MappingMode;
+  map_id: string | null;
+  pose_stale: boolean;
+  status: "initialized" | "accepted" | "rejected";
+  /** null until the first match. A rejected scan repeats the last accepted pose. */
+  pose: MapPose | null;
+  rejection: string | null;
+}
+
+export interface MapSummary {
+  map_id: string;
+  point_count: number;
+}
+
+export interface MappingError {
+  code: string;
+  message: string;
+}
+
+export type MappingCommand =
+  | { op: "start_mapping"; discard_unsaved?: boolean }
+  | { op: "save_map"; map_id: string }
+  /** searches the whole map without initial_pose */
+  | { op: "localize"; map_id: string; initial_pose?: MapPose; discard_unsaved?: boolean }
+  | { op: "idle"; discard_unsaved?: boolean }
+  | { op: "delete_map"; map_id: string };
+
+export type ServerMessage =
+  | Hello
+  | Status
+  | { type: "error"; message: string }
+  | { type: "mapping_pose"; pose: MappingPose }
+  | { type: "mapping_maps"; maps: MapSummary[] }
+  /** points are x0, y0, x1, y1, ... in meters. map_id is null for the map in use. */
+  | { type: "mapping_map"; map_id: string | null; points: number[] }
+  | { type: "mapping_reply"; op: MappingCommand["op"] | "list_maps" | "get_map"; error: MappingError | null };
 
 /** All stick values are -1 to 1 */
 export type ClientMessage =
@@ -152,4 +238,11 @@ export type ClientMessage =
   | { type: "say"; text: string }
   | { type: "random_astromech" }
   | { type: "random_sound" }
-  | { type: "set_lidar"; active: boolean };
+  /** turning the LiDAR off also stops high fives */
+  | { type: "set_lidar"; active: boolean }
+  /** turning high fives on also turns the LiDAR on */
+  | { type: "set_high_fives"; active: boolean }
+  | { type: "mapping"; command: MappingCommand }
+  | { type: "mapping_list_maps" }
+  /** map_id left out for the map in use */
+  | { type: "mapping_get_map"; map_id?: string };

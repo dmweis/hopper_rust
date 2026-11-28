@@ -2,6 +2,7 @@
 //!
 //! Keep in sync with `web/src/protocol.ts`.
 
+use crate::mapping_client::{MappingCommand, MappingError, MappingServiceStatus};
 use crate::motion_controller::gait::{GaitConfig, GaitType, Limit};
 use crate::motion_controller::phoenix::{PhoenixGaitTable, PhoenixGaitTables};
 use crate::motion_controller::{BodyState, DanceMove, LiftedLeg, MotionStatus};
@@ -74,9 +75,25 @@ pub enum ClientMessage {
     },
     RandomAstromech,
     RandomSound,
-    /// Turn the lidar and high five detection on or off
+    /// Turn the LiDAR on or off. Turning it off also stops high fives.
     SetLidar {
         active: bool,
+    },
+    /// Turn high five detection on or off. Turning it on also turns the LiDAR on.
+    SetHighFives {
+        active: bool,
+    },
+    /// Pass a command to the mapping service. Answered with [`ServerMessage::MappingReply`].
+    Mapping {
+        command: MappingCommand,
+    },
+    /// Answered with [`ServerMessage::MappingMaps`]
+    MappingListMaps,
+    /// Points of a saved map, or of the map in use when `map_id` is left out.
+    /// Answered with [`ServerMessage::MappingMap`].
+    MappingGetMap {
+        #[serde(default)]
+        map_id: Option<String>,
     },
 }
 
@@ -93,6 +110,26 @@ pub enum ServerMessage {
     Status(Box<Status>),
     Error {
         message: String,
+    },
+    /// Latest pose from the mapping service, as it sent it
+    MappingPose {
+        pose: serde_json::Value,
+    },
+    /// Saved maps, as `[{"map_id": "...", "point_count": 123}]`
+    MappingMaps {
+        maps: serde_json::Value,
+    },
+    MappingMap {
+        /// None for the map in use
+        map_id: Option<String>,
+        /// x0, y0, x1, y1, ... in meters
+        points: Vec<f64>,
+    },
+    /// Result of a [`ClientMessage::Mapping`] command or a failed map request
+    MappingReply {
+        op: &'static str,
+        /// The mapping service's error, or None if the request worked
+        error: Option<MappingError>,
     },
 }
 
@@ -334,7 +371,12 @@ pub struct ControlStatus {
 pub struct Status {
     pub control: ControlStatus,
     pub motion: MotionStatus,
+    /// None when the robot has no lidar
     pub lidar_active: Option<bool>,
+    /// None when the robot has no lidar
+    pub high_fives_active: Option<bool>,
+    /// None when the mapping client is disabled
+    pub mapping: Option<MappingServiceStatus>,
 }
 
 pub fn hello() -> Hello {

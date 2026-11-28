@@ -30,3 +30,6 @@ openai:
 web:
   enabled: true
   listen: "0.0.0.0:8080"
+mapping:
+  enabled: true
+  prefix: "hopper/lidar/mapping/v1"

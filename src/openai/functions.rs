@@ -10,13 +10,12 @@ use std::{
 use tracing::info;
 
 use crate::{
-    high_five::HighFiveServiceController,
     ioc_container::IocContainer,
-    lidar::LidarServiceController,
     motion_controller::{
         walking::{MoveCommand, DEFAULT_STEP_HEIGHT, FAST_STEP_TIME},
         BodyState, DanceMove, MotionControllerService,
     },
+    sensors::Sensors,
     zenoh_remotes::remote_controller::{MoveService, ScheduledCommand},
 };
 
@@ -53,12 +52,8 @@ impl ChatGptFunction for HopperBodyPoseFuncCallback {
         match hopper_body_pose_func.body_pose {
             BodyState::Folded | BodyState::Grounded => {
                 IocContainer::global_instance()
-                    .service::<HighFiveServiceController>()?
-                    .set_active(false);
-
-                IocContainer::global_instance()
-                    .service::<LidarServiceController>()?
-                    .set_active(false);
+                    .service::<Sensors>()?
+                    .set_high_fives_with_lidar(false);
             }
             _ => (),
         }
@@ -136,12 +131,8 @@ impl ChatGptFunction for HopperHighFiveFuncCallback {
         let high_five_args: HopperHighFiveFuncArgs = serde_json::from_str(args)?;
 
         IocContainer::global_instance()
-            .service::<HighFiveServiceController>()?
-            .set_active(high_five_args.enable_high_fives);
-
-        IocContainer::global_instance()
-            .service::<LidarServiceController>()?
-            .set_active(high_five_args.enable_high_fives);
+            .service::<Sensors>()?
+            .set_high_fives_with_lidar(high_five_args.enable_high_fives);
 
         let result = json!({
             "high_fives_enabled": high_five_args.enable_high_fives

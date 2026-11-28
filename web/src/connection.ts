@@ -1,5 +1,5 @@
 import { signal } from "@preact/signals";
-import type { ClientMessage, Hello, ServerMessage, Status } from "./protocol";
+import type { ClientMessage, Hello, MappingError, MappingPose, MapSummary, ServerMessage, Status } from "./protocol";
 
 export type ConnectionState = "connecting" | "connected" | "disconnected";
 
@@ -7,6 +7,14 @@ export const connectionState = signal<ConnectionState>("connecting");
 export const hello = signal<Hello | null>(null);
 export const status = signal<Status | null>(null);
 export const lastError = signal<string | null>(null);
+
+// Mapping service
+export const mappingPose = signal<MappingPose | null>(null);
+export const mappingMaps = signal<MapSummary[] | null>(null);
+/** Points of the last map fetched, x0, y0, x1, y1, ... */
+export const mappingMap = signal<{ map_id: string | null; points: number[] } | null>(null);
+/** Latest result for each kind of mapping request, null error means it worked */
+export const mappingReply = signal<{ op: string; error: MappingError | null; at: number } | null>(null);
 
 /** Server sends a status at least once a second, treat silence as a dead link */
 const STATUS_TIMEOUT_MS = 3000;
@@ -60,6 +68,18 @@ export function connect() {
       case "error":
         console.warn("Hopper:", message.message);
         lastError.value = message.message;
+        break;
+      case "mapping_pose":
+        mappingPose.value = message.pose;
+        break;
+      case "mapping_maps":
+        mappingMaps.value = message.maps;
+        break;
+      case "mapping_map":
+        mappingMap.value = { map_id: message.map_id, points: message.points };
+        break;
+      case "mapping_reply":
+        mappingReply.value = { op: message.op, error: message.error, at: Date.now() };
         break;
     }
   };

@@ -5,12 +5,23 @@ import { BodyButtons } from "./BodyButtons";
 
 const label = (name: string) => name.replace(/_/g, " ");
 
+/** High fives need the LiDAR, the robot turns it on with them */
+export function SensorToggles({ lidar, highFives }: { lidar: boolean; highFives: boolean }) {
+  return (
+    <>
+      <Toggle label="LiDAR" hint="Turning it off also stops high fives" checked={lidar} onChange={(active) => send({ type: "set_lidar", active })} />
+      <Toggle label="High fives" hint="Turns the LiDAR on" checked={highFives} onChange={(active) => send({ type: "set_high_fives", active })} />
+    </>
+  );
+}
+
 export function ActionsPage() {
   const info = hello.value;
   const [animation, setAnimation] = useState("larson_scanner");
   const [text, setText] = useState("");
   if (!info) return <div class="page"><p class="hint">Waiting for Hopper…</p></div>;
   const lidar = status.value?.lidar_active;
+  const highFives = status.value?.high_fives_active;
 
   return (
     <div class="page actions">
@@ -68,7 +79,7 @@ export function ActionsPage() {
 
       {lidar != null && (
         <Section title="Sensors">
-          <Toggle label="Lidar and high fives" checked={lidar} onChange={(active) => send({ type: "set_lidar", active })} />
+          <SensorToggles lidar={lidar} highFives={highFives ?? false} />
         </Section>
       )}
     </div>

@@ -580,3 +580,128 @@ option,
 select {
   text-transform: capitalize;
 }
+
+/* Mapping */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.chip.ok,
+.chip.tracking-tracking {
+  background: var(--ok);
+  color: #04140a;
+  font-weight: 600;
+}
+
+.chip.offline,
+.chip.tracking-lost {
+  background: var(--stop);
+  color: #1a0405;
+  font-weight: 600;
+}
+
+.chip.tracking-acquiring,
+.chip.tracking-waiting_for_scans {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.map-card {
+  padding: 0;
+  overflow: hidden;
+  gap: 0;
+}
+
+.map-canvas {
+  display: block;
+  width: 100%;
+  height: min(60vh, 420px);
+  background: var(--bg);
+}
+
+.pose-readout {
+  margin: 0;
+  padding: 8px 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pose-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.map-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.map-list li {
+  display: flex;
+  gap: 8px;
+}
+
+.map-list .map-name {
+  flex: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  text-align: left;
+  text-transform: none;
+}
+
+.map-list .map-name small {
+  color: var(--muted);
+}
+
+.map-list li.selected .map-name {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+button.danger {
+  color: #ff9592;
+  border-color: #5c2b2d;
+}
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 10;
+}
+
+.dialog {
+  max-width: 360px;
+  width: 100%;
+}
+
+.dialog p {
+  margin: 0;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.page.mapping select {
+  text-transform: none;
+}

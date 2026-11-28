@@ -50,6 +50,32 @@ pub struct HopperConfig {
     /// Missing from older settings files, so it falls back to the defaults
     #[serde(default)]
     pub web: WebConfig,
+    /// Missing from older settings files, so it falls back to the defaults
+    #[serde(default)]
+    pub mapping: MappingConfig,
+}
+
+fn default_mapping_prefix() -> String {
+    "hopper/lidar/mapping/v1".to_string()
+}
+
+/// The LiDAR mapping service, which runs as a separate process
+#[derive(Deserialize, Debug, Clone)]
+pub struct MappingConfig {
+    #[serde(default = "default_web_enabled")]
+    pub enabled: bool,
+    /// Zenoh prefix of the mapping service's API, `service.prefix` in its settings
+    #[serde(default = "default_mapping_prefix")]
+    pub prefix: String,
+}
+
+impl Default for MappingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            prefix: default_mapping_prefix(),
+        }
+    }
 }
 
 fn default_web_enabled() -> bool {

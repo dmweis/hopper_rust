@@ -13,7 +13,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::mpsc::{channel, Receiver, Sender};
-use tracing::{error, info, log::warn};
+use tracing::{error, info};
 use zenoh::Session;
 
 #[derive(Clone, Debug, Default)]
@@ -44,11 +44,6 @@ pub async fn start_lidar_driver(
 ) -> anyhow::Result<LidarServiceController> {
     let (mut scan_receiver, lidar_service_controller) =
         start_lidar_driver_internal(&config.serial_port, config.start_state_on)?;
-
-    let subscriber = zenoh_session
-        .declare_subscriber(&config.state_topic)
-        .await
-        .map_err(HopperError::ZenohError)?;
 
     let point_cloud_publisher = zenoh_session
         .declare_publisher(config.point_cloud_topic.to_owned())
@@ -98,30 +93,6 @@ pub async fn start_lidar_driver(
             r#type: foxglove::packed_element_field::NumericType::Uint8 as i32,
         },
     ];
-
-    tokio::spawn({
-        let lidar_service_controller = lidar_service_controller.clone();
-        async move {
-            loop {
-                if let Ok(sample) = subscriber.recv_async().await {
-                    info!("Received message on {}", sample.key_expr());
-                    if let Ok(message) = sample.payload().try_to_string() {
-                        info!("Message: {}", message);
-                        let lidar_command_on = message.to_lowercase().ends_with("on");
-                        if lidar_command_on {
-                            info!("Starting scan");
-                            lidar_service_controller.set_active(true);
-                        } else {
-                            info!("Stopping scan");
-                            lidar_service_controller.set_active(false);
-                        }
-                    } else {
-                        warn!("Failed to parse message: {:?}", sample.payload());
-                    }
-                }
-            }
-        }
-    });
 
     tokio::spawn(async move {
         let mut scan_counter = 0;

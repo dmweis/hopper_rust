@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { StatusBar } from "./components/StatusBar";
 import { ActionsPage } from "./pages/ActionsPage";
 import { DrivePage } from "./pages/DrivePage";
+import { MappingPage } from "./pages/MappingPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 const PAGES = {
   drive: { label: "Drive", page: DrivePage },
   settings: { label: "Settings", page: SettingsPage },
   actions: { label: "Actions", page: ActionsPage },
+  map: { label: "Map", page: MappingPage },
 };
 type PageName = keyof typeof PAGES;
 
