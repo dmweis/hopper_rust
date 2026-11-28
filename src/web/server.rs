@@ -4,6 +4,7 @@ use crate::configuration::WebConfig;
 use crate::ioc_container::IocContainer;
 use crate::mapping_client::MappingClient;
 use crate::motion_controller::MotionStatus;
+use crate::navigation::BROWSER_TIMEOUT;
 use crate::sensors::Sensors;
 use crate::zenoh_remotes::face_controller::RESET_FACE_COMMAND;
 use crate::zenoh_remotes::topic_consts::{
@@ -22,7 +23,11 @@ use axum::{
     Router,
 };
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::{
     mpsc::{self, error::TrySendError},
     watch,
@@ -169,6 +174,7 @@ async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Resul
     let mut status_interval = tokio::time::interval(Duration::from_secs(1));
     // whether this browser is the one driving, so a disconnect only stops its own driving
     let mut driving = false;
+    let mut navigation_lease: Option<watch::Sender<Instant>> = None;
     // mapping requests take a while, they answer through here so driving isn't held up
     let (replies, mut reply_receiver) = mpsc::channel::<ServerMessage>(16);
 
@@ -199,11 +205,38 @@ async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Resul
                             }
                         }
                         match message {
-                            ClientMessage::Drive { .. } | ClientMessage::Pose { .. } => driving = true,
-                            ClientMessage::Stop => driving = false,
-                            _ => (),
+                            ClientMessage::NavigationStart { target } => {
+                                if navigation_lease.as_ref().is_some_and(|lease| !lease.is_closed()) {
+                                    continue;
+                                }
+                                let (lease, browser) = watch::channel(Instant::now());
+                                if state.link.commands.send(ControlCommand::NavigationStart { target, browser }).await.is_ok() {
+                                    driving = false;
+                                    navigation_lease = Some(lease);
+                                }
+                            }
+                            ClientMessage::NavigationKeepalive => {
+                                if let Some(lease) = &navigation_lease {
+                                    if lease.borrow().elapsed() >= BROWSER_TIMEOUT {
+                                        navigation_lease = None;
+                                    } else {
+                                        lease.send_replace(Instant::now());
+                                    }
+                                }
+                            }
+                            ClientMessage::NavigationRelease => navigation_lease = None,
+                            message => {
+                                match message {
+                                    ClientMessage::Drive { .. } | ClientMessage::Pose { .. } => driving = true,
+                                    ClientMessage::Stop => {
+                                        driving = false;
+                                        navigation_lease = None;
+                                    }
+                                    _ => (),
+                                }
+                                handle_message(message, state, &replies).await;
+                            }
                         }
-                        handle_message(message, state, &replies).await;
                     }
                     Err(error) => {
                         warn!(%error, "Bad message from web remote");
@@ -258,6 +291,7 @@ async fn handle_socket(mut socket: WebSocket, state: &AppState) -> anyhow::Resul
         }
     };
 
+    drop(navigation_lease);
     if driving {
         info!("Web remote that was driving left. Stopping");
         _ = state.link.commands.send(ControlCommand::Stop).await;
@@ -320,6 +354,9 @@ async fn handle_message(
             yaw,
         },
         ClientMessage::Stop => ControlCommand::Stop,
+        ClientMessage::NavigationStart { .. }
+        | ClientMessage::NavigationKeepalive
+        | ClientMessage::NavigationRelease => return,
         ClientMessage::BodyState { state } => ControlCommand::BodyState(state),
         ClientMessage::WalkingConfig(config) => ControlCommand::WalkingConfig(config.clamped()),
         ClientMessage::SpeedMode { fast } => ControlCommand::SpeedMode { fast },
@@ -423,11 +460,12 @@ async fn handle_message(
             .await;
             return;
         }
-        ClientMessage::MappingGetMap { map_id } => {
+        ClientMessage::MappingGetMap { map_id, request_id } => {
             with_mapping(state, replies, "get_map", |mapping, replies| async move {
                 let message = match mapping.map_points(map_id.as_deref()).await {
                     Ok(map) => ServerMessage::MappingMap {
                         map_id,
+                        request_id,
                         points: map.points,
                     },
                     Err(error) => ServerMessage::MappingReply {

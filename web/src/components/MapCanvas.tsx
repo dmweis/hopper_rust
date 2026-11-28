@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "preact/hooks";
-import type { MapPose } from "../protocol";
+import type { MapPoint, MapPose } from "../protocol";
 
 interface Props {
   /** x0, y0, x1, y1, ... in meters */
@@ -7,6 +7,8 @@ interface Props {
   pose: MapPose | null;
   /** draw the robot dimmed when the pose is old or rejected */
   stale: boolean;
+  target?: MapPoint | null;
+  onPick?: (point: MapPoint) => void;
 }
 
 const MIN_EXTENT_M = 2;
@@ -18,10 +20,12 @@ function cssVar(element: Element, name: string) {
 }
 
 /** Top down view of the map. x forward is right, y left is up, like the map frame. */
-export function MapCanvas({ points, pose, stale }: Props) {
+export function MapCanvas({ points, pose, stale, target, onPick }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const props = useRef<Props>({ points, pose, stale });
-  props.current = { points, pose, stale };
+  props.current = { points, pose, stale, target };
+  const pickOnScreen = useRef<(x: number, y: number) => MapPoint | null>(() => null);
+  const onMap = useRef<(point: MapPoint) => boolean>(() => false);
   const draw = useRef<() => void>(() => {});
 
   draw.current = () => {
@@ -39,7 +43,7 @@ export function MapCanvas({ points, pose, stale }: Props) {
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.clearRect(0, 0, width, height);
 
-    const { points, pose, stale } = props.current;
+    const { points, pose, stale, target } = props.current;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -51,6 +55,7 @@ export function MapCanvas({ points, pose, stale }: Props) {
       maxY = Math.max(maxY, y);
     };
     for (let i = 0; i + 1 < points.length; i += 2) include(points[i], points[i + 1]);
+    const mapBounds = { minX, maxX, minY, maxY };
     if (pose) include(pose.x_m, pose.y_m);
     if (!Number.isFinite(minX)) include(0, 0);
     const centerX = (minX + maxX) / 2;
@@ -59,6 +64,15 @@ export function MapCanvas({ points, pose, stale }: Props) {
     const extentY = Math.max(maxY - minY, MIN_EXTENT_M);
     const scale = Math.min((width - 2 * PADDING_PX) / extentX, (height - 2 * PADDING_PX) / extentY);
     const toScreen = (x: number, y: number): [number, number] => [width / 2 + (x - centerX) * scale, height / 2 - (y - centerY) * scale];
+
+    onMap.current = ({ x_m, y_m }) => x_m >= mapBounds.minX && x_m <= mapBounds.maxX
+      && y_m >= mapBounds.minY && y_m <= mapBounds.maxY;
+    pickOnScreen.current = (x, y) => {
+      const x_m = centerX + (x - width / 2) / scale;
+      const y_m = centerY - (y - height / 2) / scale;
+      return onMap.current({ x_m, y_m }) ? { x_m, y_m } : null;
+    };
+    if (!Number.isFinite(scale) || scale <= 0) return;
 
     // 1 m grid
     context.strokeStyle = cssVar(element, "--border");
@@ -98,6 +112,21 @@ export function MapCanvas({ points, pose, stale }: Props) {
       context.fillRect(sx - size / 2, sy - size / 2, size, size);
     }
 
+    if (target) {
+      const [sx, sy] = toScreen(target.x_m, target.y_m);
+      context.fillStyle = cssVar(element, "--surface");
+      context.strokeStyle = cssVar(element, "--accent");
+      context.lineWidth = 2;
+      context.beginPath();
+      context.arc(sx, sy, 7, 0, 2 * Math.PI);
+      context.fill();
+      context.stroke();
+      context.beginPath();
+      context.arc(sx, sy, 2, 0, 2 * Math.PI);
+      context.fillStyle = context.strokeStyle;
+      context.fill();
+    }
+
     if (pose) {
       const [sx, sy] = toScreen(pose.x_m, pose.y_m);
       context.save();
@@ -124,7 +153,36 @@ export function MapCanvas({ points, pose, stale }: Props) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => draw.current(), [points, pose, stale]);
+  useEffect(() => draw.current(), [points, pose, stale, target]);
 
-  return <canvas ref={canvas} class="map-canvas" role="img" aria-label="Map and robot position" />;
+  return (
+    <canvas
+      ref={canvas}
+      class={onPick ? "map-canvas picking" : "map-canvas"}
+      role={onPick ? "group" : "img"}
+      tabIndex={onPick ? 0 : undefined}
+      aria-label={onPick ? "Map. Use the arrow keys to choose a destination." : "Map and robot position"}
+      onClick={(event) => {
+        if (!onPick) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        const point = pickOnScreen.current(event.clientX - bounds.left, event.clientY - bounds.top);
+        if (point) onPick(point);
+      }}
+      onKeyDown={(event) => {
+        const origin = target ?? pose;
+        if (!onPick || !origin) return;
+        const step = 0.10;
+        let { x_m, y_m } = origin;
+        switch (event.key) {
+          case "ArrowUp": y_m += step; break;
+          case "ArrowDown": y_m -= step; break;
+          case "ArrowLeft": x_m -= step; break;
+          case "ArrowRight": x_m += step; break;
+          default: return;
+        }
+        if (onMap.current({ x_m, y_m })) onPick({ x_m, y_m });
+        event.preventDefault();
+      }}
+    />
+  );
 }

@@ -18,6 +18,7 @@ pub mod logging;
 pub mod mapping_client;
 pub mod monitoring;
 pub mod motion_controller;
+pub mod navigation;
 pub mod openai;
 pub mod sensors;
 pub mod speech;

@@ -12,7 +12,7 @@ export const lastError = signal<string | null>(null);
 export const mappingPose = signal<MappingPose | null>(null);
 export const mappingMaps = signal<MapSummary[] | null>(null);
 /** Points of the last map fetched, x0, y0, x1, y1, ... */
-export const mappingMap = signal<{ map_id: string | null; points: number[] } | null>(null);
+export const mappingMap = signal<Extract<ServerMessage, { type: "mapping_map" }> | null>(null);
 /** Latest result for each kind of mapping request, null error means it worked */
 export const mappingReply = signal<{ op: string; error: MappingError | null; at: number } | null>(null);
 
@@ -76,7 +76,7 @@ export function connect() {
         mappingMaps.value = message.maps;
         break;
       case "mapping_map":
-        mappingMap.value = { map_id: message.map_id, points: message.points };
+        if ((message.request_id ?? 0) >= (mappingMap.value?.request_id ?? 0)) mappingMap.value = message;
         break;
       case "mapping_reply":
         mappingReply.value = { op: message.op, error: message.error, at: Date.now() };

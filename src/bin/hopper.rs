@@ -117,7 +117,9 @@ async fn main() -> Result<()> {
     ioc_container.register(sensors.clone());
 
     let mapping_client = if app_config.mapping.enabled {
-        match start_mapping_client(zenoh_session.clone(), &app_config.mapping, sensors).await {
+        match start_mapping_client(zenoh_session.clone(), &app_config.mapping, sensors.clone())
+            .await
+        {
             Ok(client) => Some(client),
             Err(error) => {
                 error!(%error, "Failed to start the mapping service client");
@@ -207,7 +209,7 @@ async fn main() -> Result<()> {
             web_link,
             motion_controller.status_receiver(),
             zenoh_session.clone(),
-            mapping_client,
+            mapping_client.clone(),
             &app_config.openai.wakeword_topic_prefix,
         )
         .await;
@@ -264,6 +266,8 @@ async fn main() -> Result<()> {
         zenoh_session.clone(),
         receiver,
         control_link,
+        mapping_client,
+        sensors,
     )
     .await
     .context("Controller reader failed")?;

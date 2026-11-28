@@ -144,7 +144,8 @@ main {
   color: var(--muted);
 }
 
-.chip.driver-web {
+.chip.driver-web,
+.chip.driver-navigation {
   background: var(--accent);
   color: var(--accent-text);
 }
@@ -775,4 +776,18 @@ code {
   .recording-list .map-name {
     flex-basis: 100%;
   }
+}
+
+.map-canvas.picking {
+  cursor: crosshair;
+}
+
+.map-navigation {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px 0;
+}
+
+.map-navigation p {
+  margin: 0;
 }

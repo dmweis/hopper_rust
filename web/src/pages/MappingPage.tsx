@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { MapCanvas } from "../components/MapCanvas";
+import { MapNavigation } from "../components/MapNavigation";
 import { Section, Toggle } from "../components/controls";
-import { hello, mappingMap, mappingMaps, mappingPose, mappingReply, send, status } from "../connection";
+import { connectionState, hello, mappingMap, mappingMaps, mappingPose, mappingReply, send, status } from "../connection";
 import type { MappingCommand, MappingStatus, TrackingState } from "../protocol";
 import { SensorToggles } from "./ActionsPage";
 import { Recordings } from "./Recordings";
@@ -55,26 +55,32 @@ function ConfirmDialog({ confirm, onClose }: { confirm: Confirm; onClose: () => 
 
 const age = (ms: number | null) => (ms == null ? "never" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 
+let mapRequestId = 0;
+
 /** Which map to draw: the one being built or tracked against, or the selected one while idle */
 function useMapPoints(current: MappingStatus | null, preview: string) {
   const want: string | null | undefined =
     current?.mode === "mapping" ? null : current?.mode === "localization" ? current.map_id ?? undefined : preview || undefined;
   const key = current ? `${current.service_instance_id}/${current.tracker_generation}/${want}` : "";
-  const fetched = useRef({ key: "", points: -1, at: 0 });
+  const fetched = useRef({ key: "", points: -1, at: 0, requestId: 0 });
+  const connected = connectionState.value === "connected";
 
   useEffect(() => {
-    if (!current || want === undefined) return;
+    if (!connected || !current || want === undefined) return;
     const last = fetched.current;
     const now = Date.now();
     const grown = current.mode === "mapping" && current.map_points !== last.points && now - last.at >= MAP_REFRESH_MS;
     if (key === last.key && !grown) return;
-    fetched.current = { key, points: current.map_points, at: now };
-    send(want === null ? { type: "mapping_get_map" } : { type: "mapping_get_map", map_id: want });
+    const request_id = ++mapRequestId;
+    if (send({ type: "mapping_get_map", map_id: want ?? undefined, request_id })) {
+      fetched.current = { key, points: current.map_points, at: now, requestId: request_id };
+    }
   });
 
   const map = mappingMap.value;
-  if (want === undefined || !map || map.map_id !== want) return [];
-  return map.points;
+  const mapCurrent = fetched.current.key === key && map?.request_id === fetched.current.requestId;
+  const points = want !== undefined && map?.map_id === want ? map.points : [];
+  return { points, mapCurrent };
 }
 
 export function MappingPage() {
@@ -125,7 +131,7 @@ export function MappingPage() {
     return () => window.clearTimeout(timer);
   }, [pending]);
 
-  const points = useMapPoints(current, selected);
+  const { points, mapCurrent } = useMapPoints(current, selected);
   if (!info || !robot) return <div class="page"><p class="hint">Waiting for Hopper…</p></div>;
   if (!mapping) {
     return (
@@ -167,7 +173,11 @@ export function MappingPage() {
   const busy = pending != null || !online;
   const mode = current?.mode ?? "idle";
   const latestPose = mappingPose.value;
-  const pose_ = current && mode !== "idle" && latestPose?.tracker_generation === current.tracker_generation ? latestPose : null;
+  const pose_ = current && mode !== "idle"
+    && latestPose?.service_instance_id === current.service_instance_id
+    && latestPose.tracker_generation === current.tracker_generation
+    && latestPose.map_id === current.map_id
+    ? latestPose : null;
   const lidarOff = robot.lidar_active === false;
   const saveValid = MAP_ID.test(saveName);
 
@@ -196,7 +206,7 @@ export function MappingPage() {
       </Section>
 
       <section class="card map-card">
-        <MapCanvas points={points} pose={pose_?.pose ?? null} stale={pose_ == null || pose_.pose_stale} />
+        <MapNavigation points={points} mapCurrent={mapCurrent} pose={pose_} status={robot} mappingBusy={busy} />
         {pose_?.pose && (
           <p class="note pose-readout">
             x {pose_.pose.x_m.toFixed(2)} m · y {pose_.pose.y_m.toFixed(2)} m · heading {((pose_.pose.yaw_rad * 180) / Math.PI).toFixed(0)}°

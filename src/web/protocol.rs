@@ -6,6 +6,7 @@ use crate::mapping_client::{MappingCommand, MappingError, MappingServiceStatus};
 use crate::motion_controller::gait::{GaitConfig, GaitType, Limit};
 use crate::motion_controller::phoenix::{PhoenixGaitTable, PhoenixGaitTables};
 use crate::motion_controller::{BodyState, DanceMove, LiftedLeg, MotionStatus};
+use crate::navigation::{NavigationStatus, NavigationTarget};
 use crate::zenoh_remotes::remote_controller::WalkingConfigMsg;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -93,11 +94,21 @@ pub enum ClientMessage {
     },
     /// Answered with [`ServerMessage::MappingMaps`]
     MappingListMaps,
+    /// Start walking to a goal in the current saved map
+    NavigationStart {
+        target: NavigationTarget,
+    },
+    /// Renew the goal owned by this connection
+    NavigationKeepalive,
+    /// Release the goal owned by this connection
+    NavigationRelease,
     /// Points of a saved map, or of the map in use when `map_id` is left out.
     /// Answered with [`ServerMessage::MappingMap`].
     MappingGetMap {
         #[serde(default)]
         map_id: Option<String>,
+        #[serde(default)]
+        request_id: Option<u64>,
     },
 }
 
@@ -124,6 +135,8 @@ pub enum ServerMessage {
         maps: serde_json::Value,
     },
     MappingMap {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
         /// None for the map in use
         map_id: Option<String>,
         /// x0, y0, x1, y1, ... in meters
@@ -355,6 +368,7 @@ pub enum Driver {
     Idle,
     Web,
     Gamepad,
+    Navigation,
 }
 
 /// State of the remote control loop, shared by the web remote and the Steam Controller
@@ -365,6 +379,7 @@ pub struct ControlStatus {
     pub fast_walking: bool,
     pub height_offset_m: f32,
     pub driver: Driver,
+    pub navigation: NavigationStatus,
     /// Last value set from a remote, the robot starts with 64
     pub compliance_slope: u8,
     /// Last value set from a remote, the robot starts with 1023
