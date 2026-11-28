@@ -18,7 +18,7 @@ use tokio::{
     time::{timeout, Instant},
 };
 use tracing::*;
-use zenoh::prelude::r#async::*;
+use zenoh::Session;
 
 use crate::{configuration::ImuConfig, error::HopperError};
 
@@ -209,7 +209,6 @@ pub async fn start_imu_driver(
 ) -> anyhow::Result<OrientationStatus> {
     let telemetry_publisher = zenoh_session
         .declare_publisher(config.status_topic.clone())
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
     let orientation_status = OrientationStatus::default();
@@ -245,7 +244,7 @@ pub async fn start_imu_driver(
                         "upside_down": upside_down,
                         "reading": reading,
                     });
-                    if let Err(error) = telemetry_publisher.put(telemetry.to_string()).res().await {
+                    if let Err(error) = telemetry_publisher.put(telemetry.to_string()).await {
                         error!("Failed to publish IMU telemetry: {error}");
                     }
                 }

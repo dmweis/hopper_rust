@@ -5,8 +5,7 @@ use prost_reflect::ReflectMessage;
 use prost_types::Timestamp;
 use serde::Serialize;
 use tokio::process::Command;
-use zenoh::prelude::r#async::*;
-use zenoh::publication::Publisher;
+use zenoh::pubsub::Publisher;
 use zenoh::Session;
 
 use crate::error::HopperError;
@@ -15,13 +14,11 @@ use crate::zenoh_remotes::topic_consts::{DIAGNOSTIC_METRICS, DIAGNOSTIC_METRICS_
 pub async fn start_monitoring_loop(zenoh_session: Arc<Session>) -> anyhow::Result<()> {
     let publisher = zenoh_session
         .declare_publisher(DIAGNOSTIC_METRICS)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let json_publisher = zenoh_session
         .declare_publisher(DIAGNOSTIC_METRICS_JSON)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -76,7 +73,6 @@ async fn measure(
 
     proto_publisher
         .put(diagnostic_data.encode_to_vec())
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -87,7 +83,6 @@ async fn measure(
 
     json_publisher
         .put(serializer.into_inner())
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 

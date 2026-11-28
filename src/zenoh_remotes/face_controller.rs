@@ -8,7 +8,6 @@ use rand::RngExt;
 use std::sync::Arc;
 use tokio::select;
 use tracing::*;
-use zenoh::prelude::r#async::*;
 use zenoh::Session;
 
 pub async fn start_face_controller(
@@ -17,19 +16,16 @@ pub async fn start_face_controller(
 ) -> anyhow::Result<()> {
     let face_color_subscriber = zenoh_session
         .declare_subscriber(FACE_COLOR_SUBSCRIBER)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let face_animation_subscriber = zenoh_session
         .declare_subscriber(FACE_ANIMATION_SUBSCRIBER)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let random_face_animation_subscriber = zenoh_session
         .declare_subscriber(FACE_RANDOM_SUBSCRIBER)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -41,8 +37,8 @@ pub async fn start_face_controller(
             let res: anyhow::Result<()> = async {
                 select! {
                     color = face_color_subscriber.recv_async() => {
-                        let color = color?;
-                        let color: String = color.value.try_into()?;
+                        let color = color.map_err(HopperError::ZenohError)?;
+                        let color: String = color.payload().try_to_string()?.into_owned();
                         info!("Received face color command {}", color);
                         match color.to_lowercase().as_str() {
                             "red" => selected_color = crate::face::driver::RED,
@@ -57,8 +53,8 @@ pub async fn start_face_controller(
                         set_animation(&face_controller, &selected_animation, selected_color)?;
                     }
                     animation = face_animation_subscriber.recv_async() => {
-                        let animation = animation?;
-                        let animation: String = animation.value.try_into()?;
+                        let animation = animation.map_err(HopperError::ZenohError)?;
+                        let animation: String = animation.payload().try_to_string()?.into_owned();
                         selected_animation = animation;
                         info!("Received face animation command {}", selected_animation);
                         set_animation(&face_controller, &selected_animation, selected_color)?;

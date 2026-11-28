@@ -14,7 +14,7 @@ use std::{
 };
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tracing::{error, info, log::warn};
-use zenoh::prelude::r#async::*;
+use zenoh::Session;
 
 #[derive(Clone, Debug, Default)]
 pub struct LidarServiceController {
@@ -47,13 +47,11 @@ pub async fn start_lidar_driver(
 
     let subscriber = zenoh_session
         .declare_subscriber(&config.state_topic)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
     let point_cloud_publisher = zenoh_session
         .declare_publisher(config.point_cloud_topic.to_owned())
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -106,8 +104,8 @@ pub async fn start_lidar_driver(
         async move {
             loop {
                 if let Ok(sample) = subscriber.recv_async().await {
-                    info!("Received message: {}", sample);
-                    if let Ok(message) = TryInto::<String>::try_into(&sample.value) {
+                    info!("Received message on {}", sample.key_expr());
+                    if let Ok(message) = sample.payload().try_to_string() {
                         info!("Message: {}", message);
                         let lidar_command_on = message.to_lowercase().ends_with("on");
                         if lidar_command_on {
@@ -118,7 +116,7 @@ pub async fn start_lidar_driver(
                             lidar_service_controller.set_active(false);
                         }
                     } else {
-                        warn!("Failed to parse message: {:?}", sample.value);
+                        warn!("Failed to parse message: {:?}", sample.payload());
                     }
                 }
             }
@@ -174,7 +172,6 @@ pub async fn start_lidar_driver(
 
             point_cloud_publisher
                 .put(point_cloud.encode_to_vec())
-                .res()
                 .await
                 .unwrap();
         }

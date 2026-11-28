@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs::File, io::Cursor, sync::Arc, thread};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tracing::*;
-use zenoh::prelude::r#async::*;
 use zenoh::Session as ZenohSession;
 
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
@@ -382,7 +381,6 @@ impl SpeechService {
             .service::<Arc<ZenohSession>>()?
             // hardcoded path for my zenoh to mqtt relay
             .put("z_home_speak/say/eleven/voice/Natasha", text)
-            .res()
             .await
             .map_err(HopperError::ZenohError)?;
         Ok(())

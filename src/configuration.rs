@@ -145,14 +145,34 @@ impl HopperZenohConfig {
         } else {
             ZenohConfig::default()
         };
-        if !self.connect.is_empty() {
-            config.connect.endpoints = self.connect.clone();
-        }
-        if !self.listen.is_empty() {
-            config.listen.endpoints = self.listen.clone();
-        }
+        apply_endpoints(&mut config, &self.connect, &self.listen)?;
         Ok(config)
     }
+}
+
+/// Override the connect/listen endpoints of a zenoh config.
+///
+/// Empty lists leave the corresponding setting untouched.
+pub fn apply_endpoints(
+    config: &mut ZenohConfig,
+    connect: &[zenoh_config::EndPoint],
+    listen: &[zenoh_config::EndPoint],
+) -> anyhow::Result<()> {
+    fn to_json(endpoints: &[zenoh_config::EndPoint]) -> anyhow::Result<String> {
+        let endpoints: Vec<String> = endpoints.iter().map(|e| e.to_string()).collect();
+        Ok(serde_json::to_string(&endpoints)?)
+    }
+    if !connect.is_empty() {
+        config
+            .insert_json5("connect/endpoints", &to_json(connect)?)
+            .map_err(HopperError::ZenohError)?;
+    }
+    if !listen.is_empty() {
+        config
+            .insert_json5("listen/endpoints", &to_json(listen)?)
+            .map_err(HopperError::ZenohError)?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -192,5 +212,19 @@ mod tests {
         );
         let config = deserialize_config(&legacy_config);
         assert_eq!(config.tts_service_config.azure_api_key, "old-key");
+    }
+
+    #[test]
+    fn test_zenoh_config_endpoints() {
+        let mut hopper_config = deserialize_config(DEFAULT_CONFIG);
+        assert!(hopper_config.zenoh.connect.is_empty());
+        let default_config = hopper_config.zenoh.get_zenoh_config().unwrap();
+        let listen = default_config.get_json("listen/endpoints").unwrap();
+        assert!(listen.contains("tcp/127.0.0.1:0"), "{listen}");
+
+        hopper_config.zenoh.connect = vec!["tcp/localhost:7447".parse().unwrap()];
+        let zenoh_config = hopper_config.zenoh.get_zenoh_config().unwrap();
+        let connect = zenoh_config.get_json("connect/endpoints").unwrap();
+        assert!(connect.contains("tcp/localhost:7447"), "{connect}");
     }
 }

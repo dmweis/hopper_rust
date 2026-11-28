@@ -9,7 +9,6 @@ use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
 use v4l::Device;
 use v4l::FourCC;
-use zenoh::prelude::r#async::*;
 use zenoh::Session;
 
 use crate::configuration::CameraConfig;
@@ -51,7 +50,6 @@ pub async fn start_camera(
 
     let image_publisher = zenoh_session
         .declare_publisher(config.image_topic.to_owned())
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -80,7 +78,6 @@ pub async fn start_camera(
             compressed_image.timestamp = Some(proto_timestamp_from_v4l(meta.timestamp));
             image_publisher
                 .put(compressed_image.encode_to_vec())
-                .res()
                 .await
                 .map_err(HopperError::ZenohError)
                 .unwrap();

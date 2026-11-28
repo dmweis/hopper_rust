@@ -12,7 +12,6 @@ use std::{thread::sleep, time::Duration};
 use tokio::sync::mpsc::channel;
 use tracing::*;
 use zenoh::config::Config as ZenohConfig;
-use zenoh::prelude::r#async::*;
 
 /// Visualize Hopper
 #[derive(Parser)]
@@ -51,24 +50,18 @@ async fn main() -> Result<()> {
 
     let mut zenoh_config = ZenohConfig::default();
 
-    if !args.connect.is_empty() {
-        zenoh_config.connect.endpoints = args.connect.clone();
-    }
-    if !args.listen.is_empty() {
-        zenoh_config.listen.endpoints = args.listen.clone();
-    }
+    hopper_rust::configuration::apply_endpoints(&mut zenoh_config, &args.connect, &args.listen)?;
 
     let zenoh_session = zenoh::open(zenoh_config)
-        .res()
         .await
-        .map_err(HopperError::ZenohError)?
-        .into_arc();
+        .map_err(HopperError::ZenohError)?;
+    // Session is cheaply cloneable in zenoh 1.x, but the rest of the code shares it as an Arc.
+    let zenoh_session = std::sync::Arc::new(zenoh_session);
 
     let visualizer = motion_controller::visualizer::HopperVisualizer::new(args.ground);
 
     let motion_controller_rate_publisher = zenoh_session
         .declare_publisher(HOPPER_CONTROL_LOOP_RATE)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 

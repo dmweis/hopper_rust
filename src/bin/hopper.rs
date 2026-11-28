@@ -30,7 +30,6 @@ use std::{
     time::Duration,
 };
 use tracing::*;
-use zenoh::prelude::r#async::*;
 
 /// Hopper body controller
 #[derive(Parser)]
@@ -59,10 +58,10 @@ async fn main() -> Result<()> {
 
     let zenoh_config = app_config.zenoh.get_zenoh_config()?;
     let zenoh_session = zenoh::open(zenoh_config)
-        .res()
         .await
-        .map_err(HopperError::ZenohError)?
-        .into_arc();
+        .map_err(HopperError::ZenohError)?;
+    // Session is cheaply cloneable in zenoh 1.x, but the rest of the code shares it as an Arc.
+    let zenoh_session = std::sync::Arc::new(zenoh_session);
 
     let imu_config = match (&app_config.imu, imu_enabled_from_env()) {
         (Some(config), true) => Some(config),
@@ -136,7 +135,6 @@ async fn main() -> Result<()> {
 
     let motor_rate_publisher = zenoh_session
         .declare_publisher(HOPPER_MOTOR_RATE)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -148,7 +146,6 @@ async fn main() -> Result<()> {
 
     let pose_publisher = zenoh_session
         .declare_publisher(HOPPER_POSE_FRAMES)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -165,7 +162,6 @@ async fn main() -> Result<()> {
 
     let motion_controller_rate_publisher = zenoh_session
         .declare_publisher(HOPPER_CONTROL_LOOP_RATE)
-        .res()
         .await
         .map_err(HopperError::ZenohError)?;
 
