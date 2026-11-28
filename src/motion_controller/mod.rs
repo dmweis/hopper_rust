@@ -33,7 +33,7 @@ use tracing::*;
 
 use choreographer::Choreographer;
 use folding::FoldingManager;
-use gait::{GaitEngine, GaitType};
+use gait::{GaitConfig, GaitEngine, GaitType};
 use walking::*;
 
 pub use choreographer::DanceMove;
@@ -107,6 +107,19 @@ impl MotionController {
 
     pub fn get_gait(&self) -> GaitType {
         self.command.gait
+    }
+
+    /// Tune the phase based gaits. See [`GaitConfig`].
+    pub fn set_gait_config(&mut self, config: GaitConfig) {
+        if self.command.gait_config != config {
+            info!(?config, "Setting gait config");
+            self.command.gait_config = config;
+            self.command_sender.send(self.command.clone()).unwrap();
+        }
+    }
+
+    pub fn get_gait_config(&self) -> GaitConfig {
+        self.command.gait_config
     }
 
     pub fn set_transformation(&mut self, translation: Vector3<f32>, rotation: UnitQuaternion<f32>) {
@@ -203,6 +216,7 @@ struct MotionControllerCommand {
     body_rotation: UnitQuaternion<f32>,
     single_leg_mode_command: Option<SingleLegCommand>,
     gait: GaitType,
+    gait_config: GaitConfig,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -804,6 +818,7 @@ impl MotionControllerLoop {
 
     /// Advance the phase based gait engine by one tick
     async fn gait_engine_tick(&mut self) -> HopperResult<()> {
+        self.gait_engine.set_config(self.command.gait_config);
         // something else moved the legs since the last gait tick
         // (high five, single leg mode, error recovery...). Pick up from there.
         let engine_out_of_sync =

@@ -4,7 +4,7 @@ use crate::hexapod::LegFlags;
 use crate::high_five::HighFiveServiceController;
 use crate::ioc_container::IocContainer;
 use crate::lidar::LidarServiceController;
-use crate::motion_controller::gait::GaitType;
+use crate::motion_controller::gait::{GaitConfig, GaitType};
 use crate::motion_controller::walking::{
     DEFAULT_STEP_DISTANCE, DEFAULT_STEP_HEIGHT, DEFAULT_STEP_TIME, FAST_STEP_DISTANCE,
     FAST_STEP_TIME,
@@ -351,6 +351,11 @@ impl GamepadController {
             gamepad_message,
             last_gamepad_message,
         );
+        let left_thumb_pressed = was_button_pressed_since_last_time(
+            Button::LeftThumb,
+            gamepad_message,
+            last_gamepad_message,
+        );
 
         if lt_pressed {
             self.single_leg_foot = self.feet_iterator.next().unwrap();
@@ -462,8 +467,28 @@ impl GamepadController {
                     .await;
             });
         }
-        // only sends an update if the gait changed
+        // left stick click toggles balance mode
+        if left_thumb_pressed {
+            let balance = !self.walking_config.gait_config.balance;
+            self.walking_config.gait_config.balance = balance;
+            let announcement = if balance {
+                "Balance on!"
+            } else {
+                "Balance off!"
+            };
+            info!(announcement);
+            tokio::spawn(async move {
+                _ = IocContainer::global_instance()
+                    .service::<SpeechService>()
+                    .expect("Failed to get speech service")
+                    .say_eleven_with_default_voice(announcement)
+                    .await;
+            });
+        }
+
+        // only send updates if something changed
         controller.set_gait(self.walking_config.gait);
+        controller.set_gait_config(self.walking_config.gait_config);
 
         if lb_down {
             // translation mode
@@ -743,6 +768,8 @@ pub struct WalkingConfig {
     aggressive_leg_lift: bool,
     #[serde(default)]
     gait: GaitType,
+    #[serde(default)]
+    gait_config: GaitConfig,
 }
 
 impl Default for WalkingConfig {
@@ -754,6 +781,7 @@ impl Default for WalkingConfig {
             max_yaw_rate_deg: 15.0,
             aggressive_leg_lift: false,
             gait: GaitType::default(),
+            gait_config: GaitConfig::default(),
         }
     }
 }
@@ -778,6 +806,18 @@ impl WalkingConfig {
         if let Some(gait) = msg.gait {
             self.gait = gait;
         }
+        if let Some(balance) = msg.balance {
+            self.gait_config.balance = balance;
+        }
+        if let Some(balance_strength) = msg.balance_strength {
+            self.gait_config.balance_strength = balance_strength;
+        }
+        if let Some(swing_scale) = msg.swing_scale {
+            self.gait_config.swing_scale = swing_scale;
+        }
+        if let Some(vertical_lift) = msg.vertical_lift {
+            self.gait_config.vertical_lift = vertical_lift;
+        }
     }
 }
 
@@ -795,6 +835,14 @@ pub struct WalkingConfigMsg {
     aggressive_leg_lift: Option<bool>,
     #[serde(default)]
     gait: Option<GaitType>,
+    #[serde(default)]
+    balance: Option<bool>,
+    #[serde(default)]
+    balance_strength: Option<f32>,
+    #[serde(default)]
+    swing_scale: Option<f32>,
+    #[serde(default)]
+    vertical_lift: Option<f32>,
 }
 
 fn start_controller_reader() -> Receiver<InputMessage> {
