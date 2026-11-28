@@ -113,15 +113,15 @@ Hopper has three gait implementations:
 * **Original tripod** (`original_tripod`, the default): the step based tripod in `motion_controller/walking.rs`.
 * **Phase based gaits** (`tripod`, `staggered_tripod`, `tetrapod`, `ripple`, `wave`) in `motion_controller/gait.rs`.
   They use the gait tables of the Phoenix hexapod code with their own foot movement: grounded feet move as one rigid body so they don't drag.
-* **Phoenix port** (`phoenix_tripod8`, `phoenix_tripod6`, `phoenix_tripple12`, `phoenix_tripple16`, `phoenix_ripple12`, `phoenix_wave24`) in `motion_controller/phoenix.rs`.
-  A close port of the original Phoenix gait sequencer and balance mode.
+* **Phoenix style gaits** (`phoenix_tripod8`, `phoenix_tripod6`, `phoenix_tripple12`, `phoenix_tripple16`, `phoenix_ripple12`, `phoenix_wave24`) in `motion_controller/phoenix.rs`.
+  A gait engine and balance mode that work like the ones in the Phoenix hexapod code.
 
 Settings on the walking config topic, in addition to the ones above:
 
 | key | values | what it does |
 |---|---|---|
 | `gait` | gait names above | gait to walk with |
-| `balance` | `true`/`false` | shift the body over the grounded feet, on both the phase based gaits and the Phoenix port |
+| `balance` | `true`/`false` | shift the body over the grounded feet, on both the phase based and the Phoenix style gaits |
 | `balance_strength` | 0.0 to 1.0 | how far balance shifts the body |
 | `swing_scale` | 0.5 to 1.0 | phase based gaits only: scales how much of the cycle each leg spends in the air |
 | `vertical_lift` | 0.0 to 0.3 | phase based gaits only: portion of each swing end where the foot only moves vertically |
@@ -133,9 +133,8 @@ Steam Controller buttons:
 | right paddle | next gait |
 | left paddle | toggle regular and fast walking speed |
 | left stick click | toggle balance |
-| Steam button | switch between the same gait on the phase based engine and the Phoenix port |
+| Steam button | switch between the same gait on the phase based and the Phoenix style engine |
 
 ### Credits
 
-The Phoenix gait tables and the Phoenix port are based on the [Lynxmotion Phoenix](https://github.com/KurtE/Arduino_Phoenix_Parts) hexapod software
-by Jeroen Janssen (Xan), with the C and Arduino port by Kurt Eckhardt (KurtE) and contributions by Kåre Halvorsen (Zenta).
+The phase based and Phoenix style gaits are inspired by the gait engine of the [Phoenix hexapod code by Kurt Eckhardt (KurtE)](https://github.com/KurtE/Arduino_Phoenix_Parts).

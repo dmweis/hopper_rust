@@ -1,14 +1,12 @@
 //! Phase based gait engine
 //!
-//! The tripod, staggered tripod, ripple and wave gaits are based on the gait tables of the
-//! original Phoenix hexapod code (<https://github.com/KurtE/Arduino_Phoenix_Parts>),
-//! and its balance mode and swing settings on ideas from it.
-//! The Phoenix software is by Jeroen Janssen (Xan), with the C and Arduino port by
-//! Kurt Eckhardt (KurtE) and contributions by Kåre Halvorsen (Zenta), originally for the
-//! Lynxmotion Phoenix hexapod (Phoenix software V2.0).
+//! Inspired by the Phoenix hexapod code by Kurt Eckhardt (KurtE):
+//! <https://github.com/KurtE/Arduino_Phoenix_Parts>.
+//! The tripod, staggered tripod, ripple and wave gaits use Phoenix's gait tables,
+//! and the balance mode and swing settings follow ideas from it.
 //!
 //! The way feet are moved is this engine's own, see below.
-//! [`super::phoenix`] is a closer port of Phoenix itself.
+//! [`super::phoenix`] works much more like Phoenix itself.
 //!
 //! Every gait is described by a [`GaitPattern`]: a repeating cycle in which
 //! each leg lifts off at its own phase and spends a fixed fraction of the
@@ -174,17 +172,17 @@ pub enum GaitType {
     Ripple,
     /// Phoenix "Wave 24". One leg in the air at a time. Slowest and most stable.
     Wave,
-    /// Port of the original Phoenix gait engine, gait "Tripod 8"
+    /// Phoenix style gait engine, gait "Tripod 8"
     PhoenixTripod8,
-    /// Port of the original Phoenix gait engine, gait "Tripod 6"
+    /// Phoenix style gait engine, gait "Tripod 6"
     PhoenixTripod6,
-    /// Port of the original Phoenix gait engine, gait "Tripple 12"
+    /// Phoenix style gait engine, gait "Tripple 12"
     PhoenixTripple12,
-    /// Port of the original Phoenix gait engine, gait "Tripple 16"
+    /// Phoenix style gait engine, gait "Tripple 16"
     PhoenixTripple16,
-    /// Port of the original Phoenix gait engine, gait "Ripple 12"
+    /// Phoenix style gait engine, gait "Ripple 12"
     PhoenixRipple12,
-    /// Port of the original Phoenix gait engine, gait "Wave 24"
+    /// Phoenix style gait engine, gait "Wave 24"
     PhoenixWave24,
 }
 
@@ -227,12 +225,12 @@ impl GaitType {
         }
     }
 
-    /// Gait runs on the Phoenix port ([`super::phoenix::PhoenixGaitEngine`])
+    /// Gait runs on the Phoenix style engine ([`super::phoenix::PhoenixGaitEngine`])
     pub fn is_phoenix(self) -> bool {
         super::phoenix::phoenix_table(self).is_some()
     }
 
-    /// Same gait on the other engine, for comparing the phase based engine with the Phoenix port
+    /// Same gait on the other engine, for comparing the phase based and Phoenix style engines
     pub fn engine_counterpart(self) -> Option<GaitType> {
         let counterpart = match self {
             GaitType::Tripod => GaitType::PhoenixTripod8,
@@ -252,7 +250,7 @@ impl GaitType {
         self == GaitType::OriginalTripod
     }
 
-    /// Phase pattern for this gait. `None` for the original tripod and the Phoenix port.
+    /// Phase pattern for this gait. `None` for the original tripod and the Phoenix style gaits.
     pub fn pattern(self) -> Option<GaitPattern> {
         // Phases are fractions of a cycle at which each leg lifts off.
         // Phoenix gaits are converted from their tables as

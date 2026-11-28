@@ -489,7 +489,7 @@ impl GamepadController {
         }
 
         // Steam button switches between the same gait on the phase based engine
-        // and the Phoenix port, for comparing them
+        // and the Phoenix style engine, for comparing them
         if mode_pressed {
             let current = self.walking_config.gait;
             let announcement = match current.engine_counterpart() {

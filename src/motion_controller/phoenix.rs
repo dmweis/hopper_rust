@@ -1,17 +1,15 @@
-//! Port of the Phoenix hexapod gait sequencer and balance mode
+//! Phoenix style gait engine and balance mode
 //!
-//! Based on the original Phoenix hexapod code. Follows `GaitSeq`, `Gait`,
-//! `BalCalcOneLeg` and `BalanceBody` and uses the gait tables (`APG[]`) from
-//! `Phoenix_Code.h` in <https://github.com/KurtE/Arduino_Phoenix_Parts>.
-//! The Phoenix software is by Jeroen Janssen (Xan), with the C and Arduino port by
-//! Kurt Eckhardt (KurtE) and contributions by Kåre Halvorsen (Zenta), originally for the
-//! Lynxmotion Phoenix hexapod (Phoenix software V2.0).
+//! Hopper's version of the gait engine of the Phoenix hexapod code by Kurt Eckhardt (KurtE),
+//! which inspired it: <https://github.com/KurtE/Arduino_Phoenix_Parts>.
+//! It works like Phoenix's `GaitSeq`, `Gait`, `BalCalcOneLeg` and `BalanceBody`
+//! and uses the same gait tables.
 //!
 //! Kept alongside [`super::gait::GaitEngine`] so both can be compared on the real robot.
 //!
 //! Phoenix computes one set of foot positions per gait step and hands them to the
 //! servo controller, which moves there linearly over the step time.
-//! This port does the same: it computes a keyframe per gait step and interpolates
+//! This engine does the same: it computes a keyframe per gait step and interpolates
 //! linearly between keyframes every control tick.
 //!
 //! Differences from Phoenix, mostly to fit Hopper:
@@ -93,7 +91,7 @@ impl PhoenixGaitTable {
     }
 }
 
-/// Phoenix gait table for a gait type, `None` for gaits that aren't Phoenix ports
+/// Phoenix gait table for a gait type, `None` for gaits that don't run on this engine
 pub fn phoenix_table(gait: GaitType) -> Option<PhoenixGaitTable> {
     use PhoenixGaitTable as T;
     // Values copied from the APG[] table in Phoenix_Code.h
@@ -827,7 +825,7 @@ mod tests {
         margin
     }
 
-    /// Compares the Phoenix port with the phase based gaits.
+    /// Compares the Phoenix style engine with the phase based gaits.
     /// Run with `--ignored --nocapture`.
     #[test]
     #[ignore]
