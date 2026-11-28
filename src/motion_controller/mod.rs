@@ -253,6 +253,14 @@ const MAX_ROTATION_STEP: f32 = std::f32::consts::PI / 180.0;
 const NON_WALK_STEP_HEIGHT: f32 = 0.03;
 const GROUNDED_STEP_HEIGHT: f32 = -0.0;
 const VOLTAGE_READ_PERIOD: Duration = Duration::from_millis(1000);
+/// Longest the startup servo reads may take
+///
+/// Reading all 18 servos normally takes well under a second. Individual reads time out
+/// in the dynamixel driver but writes don't, so a serial port that stops accepting
+/// writes would otherwise hang startup forever.
+const STARTUP_SERVO_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const SERVO_BUS_FAILURE_SOUND: &str =
+    "premium_beat_sounds/sounds/PremiumBeat_0046_sci_fi_beep_electric_4.wav";
 const HARDWARE_ERROR_SOUND_TIMEOUT: Duration = Duration::from_secs(30);
 const ABDUCTION_SPEECH_TIMEOUT: Duration = Duration::from_secs(25);
 const ABDUCTION_SOUND: &str = "hopper_sounds/take_your_paws.wav";
@@ -295,7 +303,11 @@ impl MotionControllerLoop {
         high_five_receiver: Receiver<HighFiveCommand>,
         orientation_status: OrientationStatus,
     ) -> HopperResult<Self> {
-        let last_written_pose = ik_controller.read_leg_positions().await?;
+        let last_written_pose = with_timeout(
+            STARTUP_SERVO_READ_TIMEOUT,
+            ik_controller.read_leg_positions(),
+        )
+        .await?;
         Ok(Self {
             ik_controller,
             command_receiver,
@@ -376,6 +388,19 @@ impl MotionControllerLoop {
                 Err(error) => {
                     error!("Control loop error {}", error);
                     match error {
+                        HopperError::ServoBusTimeout(timeout) => {
+                            // Retrying on the same serial port doesn't help, a fresh process
+                            // opens it again. systemd restarts the service on failure.
+                            error!(
+                                ?timeout,
+                                "Servo bus not responding. Exiting so the service restarts"
+                            );
+                            _ = IocContainer::global_instance()
+                                .service::<SpeechService>()?
+                                .play_sound(SERVO_BUS_FAILURE_SOUND)
+                                .await;
+                            std::process::exit(1);
+                        }
                         HopperError::GenericIkError => {
                             warn!("Error is generic IK error. Restarting");
 
@@ -633,7 +658,7 @@ impl MotionControllerLoop {
     async fn control_loop(&mut self) -> HopperResult<()> {
         tracing::info!("Starting control loop");
         // try to estimate current body state
-        self.initialize_body_state().await?;
+        with_timeout(STARTUP_SERVO_READ_TIMEOUT, self.initialize_body_state()).await?;
 
         let mut interval = time::interval(TICK_DURATION);
         interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
@@ -902,6 +927,16 @@ impl MotionControllerLoop {
     }
 }
 
+/// Fail with [`HopperError::ServoBusTimeout`] if `future` takes longer than `duration`
+async fn with_timeout<T>(
+    duration: Duration,
+    future: impl std::future::Future<Output = HopperResult<T>>,
+) -> HopperResult<T> {
+    time::timeout(duration, future)
+        .await
+        .map_err(|_| HopperError::ServoBusTimeout(duration))?
+}
+
 pub trait RotateTowards {
     type Item;
 
@@ -975,6 +1010,24 @@ mod tests {
     use approx::assert_relative_eq;
 
     use super::*;
+
+    #[tokio::test]
+    async fn with_timeout_fails_on_hang() {
+        let result: HopperResult<()> =
+            with_timeout(Duration::from_millis(10), std::future::pending()).await;
+        assert!(matches!(result, Err(HopperError::ServoBusTimeout(_))));
+    }
+
+    #[tokio::test]
+    async fn with_timeout_passes_results_through() {
+        let result = with_timeout(Duration::from_secs(1), async { Ok(5) }).await;
+        assert_eq!(result.unwrap(), 5);
+        let result: HopperResult<()> = with_timeout(Duration::from_secs(1), async {
+            Err(HopperError::GenericIkError)
+        })
+        .await;
+        assert!(matches!(result, Err(HopperError::GenericIkError)));
+    }
 
     #[test]
     fn rotate_towards_single_step() {
