@@ -1,6 +1,7 @@
 mod choreographer;
 pub mod folding;
 pub mod gait;
+pub mod phoenix;
 pub mod stance;
 #[cfg(feature = "visualizer")]
 pub mod visualizer;

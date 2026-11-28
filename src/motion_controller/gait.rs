@@ -47,7 +47,7 @@ const SETTLE_DISTANCE: f32 = 0.002;
 ///
 /// The ramp on walking speed keeps feet well within this limit.
 /// It only acts as a safety net for the IK.
-const MAX_FOOT_EXCURSION: f32 = 0.07;
+pub(crate) const MAX_FOOT_EXCURSION: f32 = 0.07;
 /// Smallest rate at which the walking command speeds up in meters per cycle
 const DIRECTION_ACCELERATION_FLOOR: f32 = 0.005;
 /// Smallest rate at which the rotation command speeds up in radians per cycle
@@ -167,16 +167,34 @@ pub enum GaitType {
     Ripple,
     /// Phoenix "Wave 24". One leg in the air at a time. Slowest and most stable.
     Wave,
+    /// Port of the original Phoenix gait engine, gait "Tripod 8"
+    PhoenixTripod8,
+    /// Port of the original Phoenix gait engine, gait "Tripod 6"
+    PhoenixTripod6,
+    /// Port of the original Phoenix gait engine, gait "Tripple 12"
+    PhoenixTripple12,
+    /// Port of the original Phoenix gait engine, gait "Tripple 16"
+    PhoenixTripple16,
+    /// Port of the original Phoenix gait engine, gait "Ripple 12"
+    PhoenixRipple12,
+    /// Port of the original Phoenix gait engine, gait "Wave 24"
+    PhoenixWave24,
 }
 
 impl GaitType {
-    pub const ALL: [GaitType; 6] = [
+    pub const ALL: [GaitType; 12] = [
         GaitType::OriginalTripod,
         GaitType::Tripod,
         GaitType::StaggeredTripod,
         GaitType::Tetrapod,
         GaitType::Ripple,
         GaitType::Wave,
+        GaitType::PhoenixTripod8,
+        GaitType::PhoenixTripod6,
+        GaitType::PhoenixTripple12,
+        GaitType::PhoenixTripple16,
+        GaitType::PhoenixRipple12,
+        GaitType::PhoenixWave24,
     ];
 
     /// Next gait in [`GaitType::ALL`], wraps around
@@ -193,21 +211,54 @@ impl GaitType {
             GaitType::Tetrapod => "tetrapod",
             GaitType::Ripple => "ripple",
             GaitType::Wave => "wave",
+            GaitType::PhoenixTripod8 => "phoenix tripod 8",
+            GaitType::PhoenixTripod6 => "phoenix tripod 6",
+            GaitType::PhoenixTripple12 => "phoenix tripple 12",
+            GaitType::PhoenixTripple16 => "phoenix tripple 16",
+            GaitType::PhoenixRipple12 => "phoenix ripple 12",
+            GaitType::PhoenixWave24 => "phoenix wave 24",
         }
+    }
+
+    /// Gait runs on the Phoenix port ([`super::phoenix::PhoenixGaitEngine`])
+    pub fn is_phoenix(self) -> bool {
+        super::phoenix::phoenix_table(self).is_some()
+    }
+
+    /// Same gait on the other engine, for comparing the phase based engine with the Phoenix port
+    pub fn engine_counterpart(self) -> Option<GaitType> {
+        let counterpart = match self {
+            GaitType::Tripod => GaitType::PhoenixTripod8,
+            GaitType::StaggeredTripod => GaitType::PhoenixTripple12,
+            GaitType::Ripple => GaitType::PhoenixRipple12,
+            GaitType::Wave => GaitType::PhoenixWave24,
+            GaitType::PhoenixTripod8 => GaitType::Tripod,
+            GaitType::PhoenixTripple12 => GaitType::StaggeredTripod,
+            GaitType::PhoenixRipple12 => GaitType::Ripple,
+            GaitType::PhoenixWave24 => GaitType::Wave,
+            _ => return None,
+        };
+        Some(counterpart)
     }
 
     pub fn is_original(self) -> bool {
         self == GaitType::OriginalTripod
     }
 
-    /// Phase pattern for this gait. `None` for the original tripod.
+    /// Phase pattern for this gait. `None` for the original tripod and the Phoenix port.
     pub fn pattern(self) -> Option<GaitPattern> {
         // Phases are fractions of a cycle at which each leg lifts off.
         // Phoenix gaits are converted from their tables as
         // phase = (GaitLegNr - first GaitLegNr) / StepsInGait
         // swing = (StepsInGait - TLDivFactor) / StepsInGait
         let pattern = match self {
-            GaitType::OriginalTripod => return None,
+            GaitType::OriginalTripod
+            | GaitType::PhoenixTripod8
+            | GaitType::PhoenixTripod6
+            | GaitType::PhoenixTripple12
+            | GaitType::PhoenixTripple16
+            | GaitType::PhoenixRipple12
+            | GaitType::PhoenixWave24 => return None,
             GaitType::Tripod => GaitPattern::new(
                 // Phoenix Tripod 8: 8 steps, legs at 1 or 5, TLDivFactor 4
                 LegPhases {
@@ -427,6 +478,12 @@ impl GaitEngine {
         self.balance_shift
     }
 
+    /// Legs currently in the air, in [`HexapodTypes::as_legs`] order
+    pub fn lifted_legs(&self) -> [bool; 6] {
+        self.legs
+            .map(|leg| leg.swing.map(|swing| swing.lift).unwrap_or(false))
+    }
+
     /// Currently executing gait
     pub fn gait(&self) -> GaitType {
         self.gait
@@ -573,6 +630,9 @@ impl GaitEngine {
 
             // settled legs stay put
             if entered_window && leg.swing.is_none() && !leg.settled {
+                // the foot is still on the ground this tick, move it with the body
+                let moved = body_rotation * (leg.position.xy().coords - body_translation);
+                leg.position = Point3::new(moved.x, moved.y, neutral.z);
                 let lift =
                     moving || horizontal_distance(&leg.position, &touchdown) > SETTLE_DISTANCE;
                 leg.swing = Some(Swing {
@@ -771,7 +831,7 @@ fn most_stable_shift(polygons: &[Vec<Vector2<f32>>]) -> Vector2<f32> {
 
 /// Distance from `point` to the edge of a counter clockwise convex polygon.
 /// Negative if the point is outside.
-fn polygon_margin(polygon: &[Vector2<f32>], point: Vector2<f32>) -> f32 {
+pub(crate) fn polygon_margin(polygon: &[Vector2<f32>], point: Vector2<f32>) -> f32 {
     if polygon.len() < 3 {
         return f32::NEG_INFINITY;
     }
@@ -788,7 +848,7 @@ fn polygon_margin(polygon: &[Vector2<f32>], point: Vector2<f32>) -> f32 {
 }
 
 /// Counter clockwise convex hull (monotone chain)
-fn convex_hull(points: &[Vector2<f32>]) -> Vec<Vector2<f32>> {
+pub(crate) fn convex_hull(points: &[Vector2<f32>]) -> Vec<Vector2<f32>> {
     let mut points = points.to_vec();
     points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     let mut hull: Vec<Vector2<f32>> = Vec::new();
@@ -888,7 +948,9 @@ mod tests {
     }
 
     fn new_gaits() -> impl Iterator<Item = GaitType> {
-        GaitType::ALL.into_iter().filter(|gait| !gait.is_original())
+        GaitType::ALL
+            .into_iter()
+            .filter(|gait| gait.pattern().is_some())
     }
 
     /// Grounded feet as written, including any balance shift
