@@ -24,6 +24,9 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::{mpsc::error::TrySendError, watch};
 use tracing::*;
 
+/// Number of random astromech sounds the Beeps button plays
+const ASTROMECH_BEEP_COUNT: u32 = 6;
+
 struct AppState {
     link: WebLink,
     motion_status: watch::Receiver<MotionStatus>,
@@ -251,7 +254,7 @@ async fn handle_message(message: ClientMessage, state: &AppState) {
             return put(
                 state,
                 SPEECH_SAY_ASTROMECH_RANDOM_SUBSCRIBER,
-                "20".to_owned(),
+                ASTROMECH_BEEP_COUNT.to_string(),
             )
             .await;
         }
