@@ -491,17 +491,31 @@ impl GamepadController {
         // Steam button switches between the same gait on the phase based engine
         // and the Phoenix port, for comparing them
         if mode_pressed {
-            if let Some(gait) = self.walking_config.gait.engine_counterpart() {
-                self.walking_config.gait = gait;
-                info!("Switching gait to {:?}", gait);
-                tokio::spawn(async move {
-                    _ = IocContainer::global_instance()
-                        .service::<SpeechService>()
-                        .expect("Failed to get speech service")
-                        .say_eleven_with_default_voice(&format!("{} gait!", gait.display_name()))
-                        .await;
-                });
-            }
+            let current = self.walking_config.gait;
+            let announcement = match current.engine_counterpart() {
+                Some(gait) => {
+                    self.walking_config.gait = gait;
+                    info!(
+                        "Steam button: switching gait from {:?} to {:?}",
+                        current, gait
+                    );
+                    format!("{} gait!", gait.display_name())
+                }
+                None => {
+                    info!(
+                        "Steam button: {:?} has no counterpart on the other engine",
+                        current
+                    );
+                    format!("{} has no other version!", current.display_name())
+                }
+            };
+            tokio::spawn(async move {
+                _ = IocContainer::global_instance()
+                    .service::<SpeechService>()
+                    .expect("Failed to get speech service")
+                    .say_eleven_with_default_voice(&announcement)
+                    .await;
+            });
         }
 
         // only send updates if something changed
