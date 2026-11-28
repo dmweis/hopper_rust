@@ -5,6 +5,7 @@
 //! [`crate::zenoh_remotes::remote_controller::simple_zenoh_controller`],
 //! which the Steam Controller also uses.
 
+mod api;
 mod assets;
 pub mod protocol;
 mod server;

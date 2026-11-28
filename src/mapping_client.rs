@@ -54,6 +54,15 @@ pub enum MappingCommand {
     DeleteMap {
         map_id: String,
     },
+    /// Record raw scans. The service names the recording from the time when `recording_id` is left out.
+    StartRecording {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recording_id: Option<String>,
+    },
+    StopRecording,
+    DeleteRecording {
+        recording_id: String,
+    },
 }
 
 impl MappingCommand {
@@ -64,6 +73,9 @@ impl MappingCommand {
             MappingCommand::Localize { .. } => "localize",
             MappingCommand::Idle { .. } => "idle",
             MappingCommand::DeleteMap { .. } => "delete_map",
+            MappingCommand::StartRecording { .. } => "start_recording",
+            MappingCommand::StopRecording => "stop_recording",
+            MappingCommand::DeleteRecording { .. } => "delete_recording",
         }
     }
 
@@ -73,6 +85,41 @@ impl MappingCommand {
             self,
             MappingCommand::SaveMap { .. } | MappingCommand::DeleteMap { .. }
         )
+    }
+}
+
+/// The two files of a recording
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingFile {
+    /// `<id>.hplidar`, the raw point clouds
+    Scans,
+    /// `<id>.poses.jsonl`, the poses the service computed while recording
+    Poses,
+}
+
+impl RecordingFile {
+    /// Split a download name like `hall.hplidar` into the recording ID and file
+    pub fn from_file_name(name: &str) -> Option<(&str, Self)> {
+        if let Some(id) = name.strip_suffix(".hplidar") {
+            Some((id, Self::Scans))
+        } else {
+            name.strip_suffix(".poses.jsonl")
+                .map(|id| (id, Self::Poses))
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Scans => "hplidar",
+            Self::Poses => "poses",
+        }
+    }
+
+    pub fn content_type(self) -> &'static str {
+        match self {
+            Self::Scans => "application/octet-stream",
+            Self::Poses => "application/x-ndjson",
+        }
     }
 }
 
@@ -127,15 +174,19 @@ pub struct MappingServiceStatus {
 }
 
 impl MappingServiceStatus {
-    /// Whether the service is mapping or localizing and needs scans
+    /// Whether the service is mapping, localizing or recording and needs scans
     fn needs_lidar(&self) -> bool {
-        self.online
-            && self
-                .status
-                .as_ref()
-                .and_then(|status| status.get("mode"))
-                .and_then(Value::as_str)
-                .is_some_and(|mode| mode != "idle")
+        let Some(status) = self.status.as_ref().filter(|_| self.online) else {
+            return false;
+        };
+        let tracking = status
+            .get("mode")
+            .and_then(Value::as_str)
+            .is_some_and(|mode| mode != "idle");
+        let recording = status
+            .get("recording")
+            .is_some_and(|recording| !recording.is_null());
+        tracking || recording
     }
 }
 
@@ -244,7 +295,56 @@ impl MappingClient {
         })
     }
 
+    /// Recordings as `[{"recording_id": "...", "bytes": 123, "poses_bytes": 45, "active": false, ...}]`
+    pub async fn list_recordings(&self) -> Result<Value, MappingError> {
+        let reply = self
+            .query("recordings", None)
+            .await
+            .map_err(MappingError::unreachable)?;
+        if let Some(error) = MappingError::from_reply(&reply) {
+            return Err(error);
+        }
+        Ok(reply
+            .get("recordings")
+            .cloned()
+            .unwrap_or(Value::Array(vec![])))
+    }
+
+    /// Up to 256 KiB of a recording file from `offset`. Empty at the end of the file.
+    pub async fn recording_chunk(
+        &self,
+        recording_id: &str,
+        file: RecordingFile,
+        offset: u64,
+    ) -> Result<Vec<u8>, MappingError> {
+        let suffix = format!("recordings/{recording_id}/{}?offset={offset}", file.key());
+        let (encoding, bytes) = self
+            .query_raw(&suffix, None)
+            .await
+            .map_err(MappingError::unreachable)?;
+        if encoding == Encoding::APPLICATION_OCTET_STREAM {
+            return Ok(bytes);
+        }
+        let reply: Value = serde_json::from_slice(&bytes)
+            .map_err(|error| MappingError::unreachable(error.into()))?;
+        Err(
+            MappingError::from_reply(&reply).unwrap_or_else(|| MappingError {
+                code: "invalid_reply".to_owned(),
+                message: "the mapping service sent JSON instead of recording data".to_owned(),
+            }),
+        )
+    }
+
     async fn query(&self, suffix: &str, payload: Option<String>) -> anyhow::Result<Value> {
+        let (_, bytes) = self.query_raw(suffix, payload).await?;
+        serde_json::from_slice(&bytes).context("parsing the mapping service reply")
+    }
+
+    async fn query_raw(
+        &self,
+        suffix: &str,
+        payload: Option<String>,
+    ) -> anyhow::Result<(Encoding, Vec<u8>)> {
         let key = format!("{}/{suffix}", self.prefix);
         let mut get = self.session.get(&key).timeout(QUERY_TIMEOUT);
         if let Some(payload) = payload {
@@ -255,11 +355,16 @@ impl MappingClient {
             .recv_async()
             .await
             .map_err(|_| anyhow!("the mapping service did not reply, is it running?"))?;
-        let bytes = match reply.into_result() {
-            Ok(sample) => sample.payload().to_bytes().into_owned(),
-            Err(error) => error.payload().to_bytes().into_owned(),
-        };
-        serde_json::from_slice(&bytes).context("parsing the mapping service reply")
+        Ok(match reply.into_result() {
+            Ok(sample) => (
+                sample.encoding().clone(),
+                sample.payload().to_bytes().into_owned(),
+            ),
+            Err(error) => (
+                error.encoding().clone(),
+                error.payload().to_bytes().into_owned(),
+            ),
+        })
     }
 }
 
@@ -427,5 +532,34 @@ mod tests {
         assert!(!status(true, "idle").needs_lidar());
         assert!(!status(false, "mapping").needs_lidar());
         assert!(!MappingServiceStatus::default().needs_lidar());
+        let recording = MappingServiceStatus {
+            online: true,
+            status: Some(json!({"mode": "idle", "recording": {"recording_id": "rec-1"}})),
+        };
+        assert!(recording.needs_lidar());
+        let stopped = MappingServiceStatus {
+            online: true,
+            status: Some(json!({"mode": "idle", "recording": null})),
+        };
+        assert!(!stopped.needs_lidar());
+    }
+
+    #[test]
+    fn splits_download_names() {
+        assert_eq!(
+            RecordingFile::from_file_name("hall.hplidar"),
+            Some(("hall", RecordingFile::Scans))
+        );
+        assert_eq!(
+            RecordingFile::from_file_name("hall.poses.jsonl"),
+            Some(("hall", RecordingFile::Poses))
+        );
+        assert_eq!(RecordingFile::from_file_name("hall.json"), None);
+        let start: MappingCommand =
+            serde_json::from_value(json!({"op": "start_recording"})).unwrap();
+        assert_eq!(
+            serde_json::to_value(&start).unwrap(),
+            json!({"op": "start_recording"})
+        );
     }
 }

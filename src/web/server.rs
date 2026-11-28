@@ -32,11 +32,11 @@ use tracing::*;
 /// Number of random astromech sounds the Beeps button plays
 const ASTROMECH_BEEP_COUNT: u32 = 6;
 
-struct AppState {
+pub(super) struct AppState {
     link: WebLink,
     motion_status: watch::Receiver<MotionStatus>,
     zenoh_session: Arc<zenoh::Session>,
-    mapping: Option<MappingClient>,
+    pub(super) mapping: Option<MappingClient>,
     wake_word_privacy_topic: String,
     wake_word_listening: watch::Receiver<Option<bool>>,
 }
@@ -79,6 +79,7 @@ pub async fn start_web_server(
     });
     let app = Router::new()
         .route("/ws", get(websocket_handler))
+        .merge(super::api::routes())
         .fallback(static_handler)
         .with_state(state);
 

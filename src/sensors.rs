@@ -65,16 +65,16 @@ impl Sensors {
         }
     }
 
-    /// Called when the mapping service starts or stops mapping or localizing
+    /// Called when the mapping service starts or stops mapping, localizing or recording
     ///
     /// Starting turns the LiDAR on. Stopping turns it off unless high fives are on.
     pub fn set_mapping_active(&self, active: bool) {
         self.mapping_active.store(active, Ordering::Relaxed);
         if active {
-            info!("Mapping service needs the LiDAR, turning it on");
+            info!("Mapping service needs the LiDAR for mapping, localizing or recording, turning it on");
             self.lidar.set_active(true);
         } else if !self.high_fives_active() {
-            info!("Mapping service is idle, turning the LiDAR off");
+            info!("Mapping service no longer needs the LiDAR, turning it off");
             self.lidar.set_active(false);
         }
     }

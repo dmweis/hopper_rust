@@ -156,6 +156,28 @@ export interface MappingStatus {
   map_at_capacity: boolean;
   scan_drops: number;
   invalid_scans: number;
+  /** null when not recording */
+  recording: ActiveRecording | null;
+  last_recording_stop: { recording_id: string; reason: "requested" | "size_limit" | "write_error" } | null;
+}
+
+export interface ActiveRecording {
+  recording_id: string;
+  duration_ms: number;
+  scans: number;
+  poses: number;
+  bytes: number;
+  dropped_scans: number;
+}
+
+/** From Hopper's HTTP API, GET /api/recordings */
+export interface RecordingSummary {
+  recording_id: string;
+  bytes: number;
+  /** null without a poses sidecar */
+  poses_bytes: number | null;
+  modified_unix_ms: number;
+  active: boolean;
 }
 
 export interface MatchQuality {
