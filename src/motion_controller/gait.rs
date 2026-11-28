@@ -719,6 +719,13 @@ impl GaitEngine {
             .map(|leg| leg.swing.map(|swing| swing.lift).unwrap_or(false))
     }
 
+    /// Legs on the ground and not repositioning, in the order of [`Self::lifted_legs`]
+    ///
+    /// These move rigidly with the body. A swing without lift slides its foot, so it isn't one.
+    pub fn grounded_legs(&self) -> [bool; 6] {
+        self.legs.map(|leg| !self.active || leg.swing.is_none())
+    }
+
     /// Currently executing gait
     pub fn gait(&self) -> GaitType {
         self.gait
