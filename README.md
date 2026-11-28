@@ -8,6 +8,11 @@
 
 Rewrite of [Hopper's](https://github.com/dmweis/Hopper_ROS) body controller and kinematics unit in Rust
 
+Hopper Rust works with two services that run beside it on the robot and talk to it over Zenoh:
+
+* [hopper-lidar-mapping](https://github.com/dmweis/hopper-lidar-mapping): 2D LiDAR mapping and localization, controlled from the Map tab of the web interface.
+* [wakeword](https://github.com/dmweis/wakeword): "Hey Hopper" wake word detection and transcription for the voice assistant.
+
 ## [Click here for more images](https://davidweis.dev/robotics/2019/09/21/HopperGallery2019.html)
 
 [![Hopper](https://github.com/dmweis/Hopper_ROS/raw/master/images/ucreate_pretty.JPG)](https://davidweis.dev/robotics/2019/09/21/HopperGallery2019.html)
