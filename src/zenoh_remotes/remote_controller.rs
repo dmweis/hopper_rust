@@ -917,8 +917,16 @@ fn controller_reader(sender: &mut Sender<InputMessage>) -> HopperResult<()> {
 
             gamepad_data.last_event_time = std::time::SystemTime::now().into();
             match gilrs_event.event {
-                gilrs::EventType::ButtonPressed(button, code) => {
-                    let button = steam_controller_button(code.into_u32()).unwrap_or(button.into());
+                gilrs::EventType::ButtonPressed(gilrs_button, code) => {
+                    let button =
+                        steam_controller_button(code.into_u32()).unwrap_or(gilrs_button.into());
+                    // log every press so the mapping can be checked on the robot
+                    info!(
+                        ?button,
+                        ?gilrs_button,
+                        code = code.into_u32(),
+                        "Gamepad button pressed"
+                    );
                     *gamepad_data
                         .button_down_event_counter
                         .entry(button)
