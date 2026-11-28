@@ -215,16 +215,48 @@ pub(crate) fn calculate_fk(
     )
 }
 
+/// How far the coxa may turn either way from its neutral (pointing straight out) position.
+/// Targets beyond this are not an error: the coxa stops at the limit and the foot goes to
+/// the closest point it can reach in that leg plane.
+const COXA_ANGLE_LIMIT: f32 = std::f32::consts::FRAC_PI_2;
+
+/// Wraps an angle into [-pi, pi].
+fn normalize_angle(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
 fn calculate_ik_for_leg(
     target: &Point3<f32>,
     body_config: &HopperConfig,
     leg_config: &LegConfig,
 ) -> HopperResult<LegMotorPositions> {
+    if !(target.x.is_finite() && target.y.is_finite() && target.z.is_finite()) {
+        warn!(
+            "Failed IK for leg: {} non finite target: {}",
+            leg_config.position, &target
+        );
+        return Err(HopperError::GenericIkError);
+    }
     let coxa_position = leg_config.position;
     let relative_vector: Vector3<f32> = target - coxa_position;
-    let target_angle = relative_vector.y.atan2(relative_vector.x) + leg_config.angle_offset;
-    let horizontal_distance =
-        (relative_vector.x.powi(2) + relative_vector.y.powi(2)).sqrt() - body_config.coxa_length;
+    let desired_angle =
+        normalize_angle(relative_vector.y.atan2(relative_vector.x) + leg_config.angle_offset);
+    let target_angle = desired_angle.clamp(-COXA_ANGLE_LIMIT, COXA_ANGLE_LIMIT);
+    let radial_distance = (relative_vector.x.powi(2) + relative_vector.y.powi(2)).sqrt();
+    // When the coxa is at its limit the target is outside the leg plane. Project it onto the
+    // plane so the femur and tibia reach the nearest point. This is also what keeps targets
+    // right under the coxa solvable, where tiny offsets can point the target anywhere.
+    let projected_radial_distance = radial_distance * (desired_angle - target_angle).cos();
+    if target_angle != desired_angle {
+        debug!(
+            "Coxa joint limit for leg: {} target: {} wanted {:.1} deg",
+            leg_config.position,
+            &target,
+            desired_angle.to_degrees()
+        );
+    }
+    let horizontal_distance = projected_radial_distance - body_config.coxa_length;
     let distance = (horizontal_distance.powi(2) + relative_vector.z.powi(2)).sqrt();
     // use sss triangle solution to calculate angles
     // use law of cosinus to get angles in two corners
@@ -240,13 +272,6 @@ fn calculate_ik_for_leg(
     );
     // we have angles of the SSS triangle. now we need angle for the servos
     let ground_target_angle = horizontal_distance.atan2(-relative_vector.z);
-    if target_angle >= 90_f32.to_radians() || target_angle <= (-90_f32).to_radians() {
-        warn!(
-            "Failed IK for leg: {} target: {}",
-            leg_config.position, &target
-        );
-        return Err(HopperError::GenericIkError);
-    }
     let femur_angle = angle_by_femur + ground_target_angle;
     let corrected_femur =
         (leg_config.femur_correction + body_config.femur_offset + femur_angle).abs();
@@ -375,12 +400,12 @@ mod tests {
         );
         for (actual, expected) in motor_positions
             .as_legs()
-            .into_iter()
+            .iter()
             .zip(expected_motor_positions.as_legs())
         {
-            assert_relative_eq!(actual.coxa(), expected.coxa(), epsilon = 1e-6);
-            assert_relative_eq!(actual.femur(), expected.femur(), epsilon = 1e-6);
-            assert_relative_eq!(actual.tibia(), expected.tibia(), epsilon = 1e-6);
+            assert_relative_eq!(actual.coxa(), expected.coxa(), epsilon = 1e-5);
+            assert_relative_eq!(actual.femur(), expected.femur(), epsilon = 1e-5);
+            assert_relative_eq!(actual.tibia(), expected.tibia(), epsilon = 1e-5);
         }
     }
 
@@ -439,6 +464,133 @@ mod tests {
         assert_relative_eq!(origin.right_front(), result.right_front());
         assert_relative_eq!(origin.right_middle(), result.right_middle());
         assert_relative_eq!(origin.right_rear(), result.right_rear());
+    }
+
+    fn all_legs(config: &HopperConfig) -> [&LegConfig; 6] {
+        [
+            config.legs.left_front(),
+            config.legs.left_middle(),
+            config.legs.left_rear(),
+            config.legs.right_front(),
+            config.legs.right_middle(),
+            config.legs.right_rear(),
+        ]
+    }
+
+    /// Point at `radius` from the coxa, `angle` away from the leg's neutral direction.
+    fn target_around_coxa(leg: &LegConfig, angle: f32, radius: f32, z: f32) -> Point3<f32> {
+        let world_angle = angle - leg.angle_offset;
+        leg.position + Vector3::new(world_angle.cos() * radius, world_angle.sin() * radius, z)
+    }
+
+    #[test]
+    fn normalize_angle_wraps() {
+        assert_relative_eq!(normalize_angle(0.5), 0.5);
+        assert_relative_eq!(normalize_angle(-0.5), -0.5);
+        assert_relative_eq!(
+            normalize_angle(270_f32.to_radians()),
+            (-90_f32).to_radians()
+        );
+        assert_relative_eq!(
+            normalize_angle((-269_f32).to_radians()),
+            91_f32.to_radians(),
+            epsilon = 1e-5
+        );
+    }
+
+    #[test]
+    fn ik_never_fails_for_any_direction() {
+        let config = HopperConfig::default();
+        for leg in all_legs(&config) {
+            for radius in [0.0_f32, 0.0005, 0.002, 0.01, 0.06, 0.117, 0.2] {
+                for z in [-0.09_f32, -0.02, 0.0, 0.03] {
+                    for deg in -180..180 {
+                        let target = target_around_coxa(leg, (deg as f32).to_radians(), radius, z);
+                        let motors = calculate_ik_for_leg(&target, &config, leg)
+                            .unwrap_or_else(|_| panic!("IK failed for {target} r {radius}"));
+                        assert!(motors.coxa().is_finite());
+                        assert!(motors.femur().is_finite());
+                        assert!(motors.tibia().is_finite());
+                        let coxa_from_center = motors.coxa() - 150_f32.to_radians();
+                        assert!(coxa_from_center.abs() <= COXA_ANGLE_LIMIT + 1e-5);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ik_round_trips_inside_coxa_limit() {
+        let config = HopperConfig::default();
+        for leg in all_legs(&config) {
+            for deg in (-85..=85).step_by(5) {
+                let target = target_around_coxa(leg, (deg as f32).to_radians(), 0.117, -0.09);
+                let motors = calculate_ik_for_leg(&target, &config, leg).unwrap();
+                let reached = calculate_fk_for_leg(&motors, &config, leg);
+                assert_relative_eq!(target, reached, epsilon = 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn ik_past_coxa_limit_reaches_closest_point() {
+        let config = HopperConfig::default();
+        let radius = 0.117;
+        for leg in all_legs(&config) {
+            for overshoot_deg in [1_f32, 5.0, 20.0] {
+                for side in [1_f32, -1.0] {
+                    let angle = side * (90.0 + overshoot_deg).to_radians();
+                    let target = target_around_coxa(leg, angle, radius, -0.09);
+                    let motors = calculate_ik_for_leg(&target, &config, leg).unwrap();
+                    assert_relative_eq!(
+                        motors.coxa(),
+                        150_f32.to_radians() + side * COXA_ANGLE_LIMIT,
+                        epsilon = 1e-5
+                    );
+                    // The foot lands on the leg plane, as close to the target as it can get.
+                    let reached = calculate_fk_for_leg(&motors, &config, leg);
+                    let expected_miss = radius * overshoot_deg.to_radians().sin();
+                    assert_relative_eq!((target - reached).norm(), expected_miss, epsilon = 1e-4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ik_coxa_is_continuous_across_limit() {
+        let config = HopperConfig::default();
+        let leg = config.legs.left_front();
+        let mut last_coxa: Option<f32> = None;
+        for tenth_deg in 800..1000 {
+            let angle = (tenth_deg as f32 / 10.0).to_radians();
+            let target = target_around_coxa(leg, angle, 0.117, -0.09);
+            let coxa = calculate_ik_for_leg(&target, &config, leg).unwrap().coxa();
+            if let Some(last) = last_coxa {
+                assert!((coxa - last).abs() < 0.2_f32.to_radians());
+            }
+            last_coxa = Some(coxa);
+        }
+    }
+
+    #[test]
+    fn ik_foot_under_coxa_stays_close() {
+        let config = HopperConfig::default();
+        for leg in all_legs(&config) {
+            for deg in (-180..180).step_by(10) {
+                let target = target_around_coxa(leg, (deg as f32).to_radians(), 0.002, -0.09);
+                let motors = calculate_ik_for_leg(&target, &config, leg).unwrap();
+                let reached = calculate_fk_for_leg(&motors, &config, leg);
+                assert!((target - reached).norm() <= 0.002 + 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn ik_rejects_non_finite_target() {
+        let config = HopperConfig::default();
+        let leg = config.legs.left_front();
+        let target = Point3::new(f32::NAN, 0.15, -0.09);
+        assert!(calculate_ik_for_leg(&target, &config, leg).is_err());
     }
 
     #[test]
