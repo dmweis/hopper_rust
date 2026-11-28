@@ -197,6 +197,14 @@ mod tests {
     use nalgebra::Point3;
 
     #[test]
+    fn face_tracking_starts_off() {
+        let service = FaceTrackingService::default();
+        assert!(!service.is_active());
+        service.set_active(true);
+        assert!(service.clone().is_active());
+    }
+
+    #[test]
     fn maps_pixels_like_hopper_ros() {
         let center = FaceOffset::from_pixel(160.0, 120.0, 320.0, 240.0);
         assert_relative_eq!(center.x, 0.0);
