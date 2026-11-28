@@ -22,19 +22,21 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(500);
 /// Frames come 30 times a second, so failures are logged at most this often
 const WARNING_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Start the face tracking thread. It processes frames while the returned service is active.
+/// Start the face tracking thread. It processes frames while `service` is active.
+///
+/// The camera should run while `service` is active, see [`crate::camera::start_camera`].
 pub fn start_face_tracking(
     frames: CameraFrames,
     look: LookSender,
     face_controller: Arc<FaceController>,
-) -> Result<FaceTrackingService> {
+    service: FaceTrackingService,
+) -> Result<()> {
     let tracker = FaceTracker::new()?;
-    let service = FaceTrackingService::default();
     let runner = Runner {
         frames,
         look,
         face_controller,
-        service: service.clone(),
+        service,
         tracker,
         follower: FaceFollower::default(),
         indicator: None,
@@ -46,7 +48,7 @@ pub fn start_face_tracking(
         .spawn(move || runner.run())
         .context("Failed to start the face tracking thread")?;
     info!("Face tracking ready");
-    Ok(service)
+    Ok(())
 }
 
 struct Runner {

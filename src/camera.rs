@@ -1,4 +1,7 @@
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Condvar, Mutex,
+};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -85,15 +88,42 @@ impl CameraFrames {
     }
 }
 
+/// How often an idle camera checks whether something wants frames
+const IDLE_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+/// How long to wait before trying again when the camera fails to start
+const RETRY_DELAY: Duration = Duration::from_secs(5);
+
 /// Stream JPEG frames to zenoh, and to the returned [`CameraFrames`]
+///
+/// The camera only runs while `wanted` returns true or something subscribes to the image topic.
+/// The rest of the time it's off, which saves CPU and USB bandwidth.
 pub async fn start_camera(
     zenoh_session: Arc<Session>,
     config: &CameraConfig,
+    wanted: impl Fn() -> bool + Send + 'static,
 ) -> anyhow::Result<CameraFrames> {
     let dev = Device::new(config.id).expect("Failed to open device");
 
     let image_publisher = zenoh_session
         .declare_publisher(config.image_topic.to_owned())
+        .await
+        .map_err(HopperError::ZenohError)?;
+
+    // whether anyone listens on the image topic, kept up to date by zenoh
+    let subscribed = Arc::new(AtomicBool::new(
+        image_publisher
+            .matching_status()
+            .await
+            .map_err(HopperError::ZenohError)?
+            .matching(),
+    ));
+    image_publisher
+        .matching_listener()
+        .callback({
+            let subscribed = subscribed.clone();
+            move |status| subscribed.store(status.matching(), Ordering::Relaxed)
+        })
+        .background()
         .await
         .map_err(HopperError::ZenohError)?;
 
@@ -104,9 +134,6 @@ pub async fn start_camera(
     let fmt = dev.set_format(&fmt).expect("Failed to write format");
     info!("Format in use:\n{}", fmt);
 
-    let mut stream =
-        Stream::with_buffers(&dev, Type::VideoCapture, 4).expect("Failed to create buffer stream");
-
     let frames = CameraFrames::default();
     let camera_frames = frames.clone();
 
@@ -114,6 +141,7 @@ pub async fn start_camera(
     std::thread::Builder::new()
         .name("camera".to_string())
         .spawn(move || {
+            let needed = || wanted() || subscribed.load(Ordering::Relaxed);
             let mut compressed_image = CompressedImage {
                 frame_id: "hopper_camera".to_string(),
                 format: "jpeg".to_string(),
@@ -122,23 +150,46 @@ pub async fn start_camera(
             };
 
             loop {
-                let (buf, meta) = match stream.next() {
-                    Ok(frame) => frame,
+                while !needed() {
+                    std::thread::sleep(IDLE_CHECK_INTERVAL);
+                }
+                // starts streaming, and dropping it stops the camera
+                let mut stream = match Stream::with_buffers(&dev, Type::VideoCapture, 4) {
+                    Ok(stream) => stream,
                     Err(error) => {
-                        error!(%error, "Failed to read a camera frame, stopping the camera");
-                        return;
+                        error!(%error, "Failed to start the camera, trying again soon");
+                        std::thread::sleep(RETRY_DELAY);
+                        continue;
                     }
                 };
-                // the JPEG is the used part of the buffer
-                let used = (meta.bytesused as usize).min(buf.len());
-                let jpeg = Bytes::copy_from_slice(&buf[..used]);
-                camera_frames.publish(jpeg.clone());
+                info!("Camera on");
 
-                compressed_image.data = jpeg.to_vec();
-                compressed_image.timestamp = Some(proto_timestamp_from_v4l(meta.timestamp));
-                if let Err(error) = image_publisher.put(compressed_image.encode_to_vec()).wait() {
-                    error!(%error, "Failed to publish a camera frame");
+                while needed() {
+                    let (buf, meta) = match stream.next() {
+                        Ok(frame) => frame,
+                        Err(error) => {
+                            error!(%error, "Failed to read a camera frame, restarting the camera");
+                            std::thread::sleep(RETRY_DELAY);
+                            break;
+                        }
+                    };
+                    // the JPEG is the used part of the buffer
+                    let used = (meta.bytesused as usize).min(buf.len());
+                    let jpeg = Bytes::copy_from_slice(&buf[..used]);
+                    camera_frames.publish(jpeg.clone());
+
+                    if !subscribed.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    compressed_image.data = jpeg.to_vec();
+                    compressed_image.timestamp = Some(proto_timestamp_from_v4l(meta.timestamp));
+                    if let Err(error) = image_publisher.put(compressed_image.encode_to_vec()).wait()
+                    {
+                        error!(%error, "Failed to publish a camera frame");
+                    }
                 }
+                drop(stream);
+                info!("Camera off, nothing needs it");
             }
         })?;
     Ok(frames)

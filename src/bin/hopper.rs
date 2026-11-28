@@ -221,18 +221,25 @@ async fn main() -> Result<()> {
     let (face_look_sender, face_look_receiver) = face_tracking::look_channel();
     #[cfg(target_os = "linux")]
     {
-        let camera_frames = start_camera(zenoh_session.clone(), &app_config.camera).await?;
+        // off at startup, remotes find it in the IoC container once face tracking is running
+        let face_tracking_service = face_tracking::FaceTrackingService::default();
+        let camera_frames = start_camera(zenoh_session.clone(), &app_config.camera, {
+            let face_tracking_service = face_tracking_service.clone();
+            move || face_tracking_service.is_active()
+        })
+        .await?;
         #[cfg(feature = "face_tracking")]
         match face_tracking::start_face_tracking(
             camera_frames,
             face_look_sender,
             ioc_container.service::<FaceController>()?,
+            face_tracking_service.clone(),
         ) {
-            Ok(service) => ioc_container.register(service),
+            Ok(()) => ioc_container.register(face_tracking_service),
             Err(error) => error!("Failed to start face tracking: {error:#}"),
         }
         #[cfg(not(feature = "face_tracking"))]
-        drop((camera_frames, face_look_sender));
+        drop((camera_frames, face_look_sender, face_tracking_service));
     }
     #[cfg(not(target_os = "linux"))]
     drop(face_look_sender);
