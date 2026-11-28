@@ -18,7 +18,7 @@
 //! of their neutral position, so that a full stance carries them to the same
 //! distance behind it.
 //!
-//! `MoveCommand` keeps the same meaning as with the classic tripod:
+//! `MoveCommand` keeps the same meaning as with the original tripod:
 //! * `direction` is the half stride: feet touch down `direction` ahead
 //!   of neutral and lift off `direction` behind it
 //! * `rotation` is the yaw covered over one stance
@@ -82,7 +82,9 @@ pub enum GaitType {
     ///
     /// Not handled by the [`GaitEngine`]
     #[default]
-    ClassicTripod,
+    // older walking configs call it classic_tripod
+    #[serde(alias = "classic_tripod")]
+    OriginalTripod,
     /// Alternating tripod, three legs in the air at a time. Fastest.
     Tripod,
     /// Phoenix "Tripple 12". Tripods with legs lifting one after another.
@@ -97,7 +99,7 @@ pub enum GaitType {
 
 impl GaitType {
     pub const ALL: [GaitType; 6] = [
-        GaitType::ClassicTripod,
+        GaitType::OriginalTripod,
         GaitType::Tripod,
         GaitType::StaggeredTripod,
         GaitType::Tetrapod,
@@ -113,7 +115,7 @@ impl GaitType {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            GaitType::ClassicTripod => "classic tripod",
+            GaitType::OriginalTripod => "original tripod",
             GaitType::Tripod => "tripod",
             GaitType::StaggeredTripod => "staggered tripod",
             GaitType::Tetrapod => "tetrapod",
@@ -122,18 +124,18 @@ impl GaitType {
         }
     }
 
-    pub fn is_classic(self) -> bool {
-        self == GaitType::ClassicTripod
+    pub fn is_original(self) -> bool {
+        self == GaitType::OriginalTripod
     }
 
-    /// Phase pattern for this gait. `None` for the classic tripod.
+    /// Phase pattern for this gait. `None` for the original tripod.
     pub fn pattern(self) -> Option<GaitPattern> {
         // Phases are fractions of a cycle at which each leg lifts off.
         // Phoenix gaits are converted from their tables as
         // phase = (GaitLegNr - first GaitLegNr) / StepsInGait
         // swing = (StepsInGait - TLDivFactor) / StepsInGait
         let pattern = match self {
-            GaitType::ClassicTripod => return None,
+            GaitType::OriginalTripod => return None,
             GaitType::Tripod => GaitPattern::new(
                 // Phoenix Tripod 8: 8 steps, legs at 1 or 5, TLDivFactor 4
                 LegPhases {
@@ -578,7 +580,7 @@ mod tests {
     }
 
     fn new_gaits() -> impl Iterator<Item = GaitType> {
-        GaitType::ALL.into_iter().filter(|gait| !gait.is_classic())
+        GaitType::ALL.into_iter().filter(|gait| !gait.is_original())
     }
 
     fn grounded(engine: &GaitEngine) -> Vec<Point3<f32>> {
@@ -641,8 +643,8 @@ mod tests {
     }
 
     #[test]
-    fn classic_tripod_has_no_pattern() {
-        assert!(GaitType::ClassicTripod.pattern().is_none());
+    fn original_tripod_has_no_pattern() {
+        assert!(GaitType::OriginalTripod.pattern().is_none());
         for gait in new_gaits() {
             assert!(gait.pattern().is_some());
         }
@@ -650,12 +652,12 @@ mod tests {
 
     #[test]
     fn gait_cycling_visits_all_gaits() {
-        let mut gait = GaitType::ClassicTripod;
+        let mut gait = GaitType::OriginalTripod;
         for expected in GaitType::ALL.iter().skip(1) {
             gait = gait.next();
             assert_eq!(gait, *expected);
         }
-        assert_eq!(gait.next(), GaitType::ClassicTripod);
+        assert_eq!(gait.next(), GaitType::OriginalTripod);
     }
 
     #[test]
@@ -844,7 +846,7 @@ mod tests {
     #[test]
     fn starts_from_mid_stride_pose() {
         let neutral = relaxed_stance();
-        // left over from a classic tripod step
+        // left over from a original tripod step
         let start = neutral
             .transform(
                 nalgebra::Vector3::new(0.02, 0.0, 0.0),
@@ -890,10 +892,17 @@ mod tests {
     }
 
     #[test]
+    fn accepts_old_classic_tripod_name() {
+        let gait: GaitType = serde_yaml::from_str("classic_tripod").unwrap();
+        assert_eq!(gait, GaitType::OriginalTripod);
+        assert_eq!(serde_yaml::to_string(&gait).unwrap().trim(), "original_tripod");
+    }
+
+    #[test]
     fn idle_gait_switch_is_immediate() {
         let mut engine = GaitEngine::new(GaitType::Tripod);
-        engine.request_gait(GaitType::ClassicTripod);
-        assert_eq!(engine.gait(), GaitType::ClassicTripod);
+        engine.request_gait(GaitType::OriginalTripod);
+        assert_eq!(engine.gait(), GaitType::OriginalTripod);
     }
 
     #[test]

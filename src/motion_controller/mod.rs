@@ -726,16 +726,16 @@ impl MotionControllerLoop {
                 if self.gait_engine.requested_gait() != self.command.gait {
                     self.gait_engine.request_gait(self.command.gait);
                 }
-                let classic_gait = self.gait_engine.gait().is_classic();
+                let original_gait = self.gait_engine.gait().is_original();
 
-                if !classic_gait
+                if !original_gait
                     && (self.command.move_command.should_move()
                         || self.gait_engine.is_active()
                         || self.should_reset_legs())
                 {
                     self.gait_engine_tick().await?;
                     interval.tick().await;
-                } else if classic_gait
+                } else if original_gait
                     && (self.command.move_command.should_move() || self.should_reset_legs())
                 {
                     self.last_tripod.invert();
@@ -826,7 +826,7 @@ impl MotionControllerLoop {
 
         if !self.gait_engine.is_active() {
             info!("Gait engine stopped");
-            // legs are back in neutral. Classic tripod doesn't need to reset them.
+            // legs are back in neutral. Original tripod doesn't need to reset them.
             self.lrl_reset = true;
             self.rlr_reset = true;
         }
