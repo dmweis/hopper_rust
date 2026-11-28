@@ -17,7 +17,7 @@ export interface Stick {
 export const driveMode = signal<DriveMode>("walk");
 /** True while this browser is sending drive or pose commands */
 export const driving = signal(false);
-/** Set by the stop button, ignores input until every stick and key is released */
+/** Set by Space or Escape, ignores input until every stick and key is released */
 export const stopLatched = signal(false);
 
 const DEAD_ZONE = 0.08;
@@ -87,8 +87,8 @@ export function setStick(which: "left" | "right", value: Stick) {
   tick();
 }
 
-/** Stop button: stop now and ignore input until everything is released */
-export function emergencyStop() {
+/** Space or Escape: stop now and ignore input until everything is released */
+function emergencyStop() {
   stopLatched.value = anythingHeld();
   window.clearInterval(timer);
   timer = undefined;

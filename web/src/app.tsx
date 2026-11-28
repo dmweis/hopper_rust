@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { StatusBar } from "./components/StatusBar";
-import { connectionState } from "./connection";
-import { driving, emergencyStop, stopLatched } from "./drive";
 import { ActionsPage } from "./pages/ActionsPage";
 import { DrivePage } from "./pages/DrivePage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -35,14 +33,6 @@ export function App() {
       <main ref={main}>
         <Page />
       </main>
-      <button
-        type="button"
-        class={`stop ${driving.value ? "armed" : ""}`}
-        disabled={connectionState.value !== "connected"}
-        onPointerDown={emergencyStop}
-      >
-        {stopLatched.value ? "STOPPED – release controls" : "STOP"}
-      </button>
       <nav class="tabs">
         {(Object.keys(PAGES) as PageName[]).map((name) => (
           <a href={`#/${name}`} class={name === page ? "active" : ""}>

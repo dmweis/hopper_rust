@@ -99,7 +99,7 @@ On an iPhone, *Add to Home Screen* gives it a full screen app.
 Safety:
 
 * The browser repeats drive commands while a stick is held. If they stop for 400 ms (connection lost, phone locked, tab hidden) or the browser that was driving disconnects, Hopper stops walking.
-* STOP is on every page. After pressing it, input is ignored until every stick and key is released.
+* Letting go of the sticks stops the robot. On a laptop, Space or Escape also stops it and ignores input until every key is released.
 * The Steam Controller keeps working. It takes over as soon as it moves the robot, and settings changed in either one apply to both.
 
 Configure it in `settings.yaml`:

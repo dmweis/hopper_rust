@@ -76,7 +76,7 @@ input[type="text"] {
   flex: 1;
 }
 
-/* Layout: status, page, stop, tabs */
+/* Layout: status, page, tabs */
 
 .app {
   display: flex;
@@ -153,25 +153,6 @@ main {
   background: #3e63dd;
 }
 
-.stop {
-  margin: 8px 12px;
-  min-height: 64px;
-  border: none;
-  border-radius: var(--radius);
-  background: var(--stop);
-  color: white;
-  font-size: 22px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-}
-
-.stop.armed {
-  box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.45);
-}
-
-.stop:disabled {
-  opacity: 0.45;
-}
 
 .tabs {
   display: flex;
@@ -315,10 +296,6 @@ button.big {
     display: none;
   }
 
-  .stop {
-    min-height: 48px;
-    margin: 4px 12px;
-  }
 
   .tabs a {
     padding: 8px 0;
