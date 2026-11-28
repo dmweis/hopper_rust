@@ -5,6 +5,7 @@
 //
 // Logs every message the browser sends. Implements the dead man's switch
 // like the robot so the timeout can be tried out.
+import http from "node:http";
 import { WebSocketServer } from "ws";
 
 const PORT = Number(process.env.PORT ?? 8090);
@@ -162,14 +163,85 @@ const mapperStatus = () => {
     map_at_capacity: false,
     scan_drops: 0,
     invalid_scans: 0,
+    recording: recorder.active
+      ? {
+          recording_id: recorder.active.id,
+          duration_ms: Date.now() - recorder.active.started,
+          scans: recorder.active.scans,
+          poses: recorder.active.poses,
+          bytes: 8 + recorder.active.scans * 15000,
+          dropped_scans: 0,
+        }
+      : null,
+    last_recording_stop: recorder.lastStop,
   };
 };
+
+// Pretend recordings, the HTTP API below mirrors Hopper's
+const recorder = {
+  active: null,
+  lastStop: null,
+  saved: new Map([["rec-20261128-170405", { bytes: 1_048_576, poses_bytes: 52_000, modified_unix_ms: Date.now() - 3_600_000 }]]),
+};
+const stamp = () => new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+const lidarNeeded = () => state.high_fives_active || mapper.mode !== "idle" || recorder.active != null;
+const recordingsList = () => {
+  const list = [...recorder.saved].map(([recording_id, file]) => ({ recording_id, ...file, active: false }));
+  if (recorder.active)
+    list.push({
+      recording_id: recorder.active.id,
+      bytes: 8 + recorder.active.scans * 15000,
+      poses_bytes: recorder.active.poses ? recorder.active.poses * 300 : null,
+      modified_unix_ms: Date.now(),
+      active: true,
+    });
+  return list.sort((a, b) => b.modified_unix_ms - a.modified_unix_ms);
+};
+const apiError = (code, message) => ({ ok: false, error: { code, message } });
+function handleApi(method, path, body) {
+  if (method === "GET" && path === "/api/mapping/status") return [200, state.mapping];
+  if (method === "GET" && path === "/api/recordings") return [200, { recordings: recordingsList() }];
+  if (method === "POST" && path === "/api/recordings/start") {
+    if (recorder.active) return [409, apiError("already_recording", "a recording is already running")];
+    const id = body?.recording_id ?? `rec-${stamp()}`;
+    if (recorder.saved.has(id)) return [409, apiError("recording_exists", "a recording with this ID already exists")];
+    recorder.active = { id, started: Date.now(), scans: 0, poses: 0 };
+    state.lidar_active = true;
+    return [200, { ok: true, result: { recording: { recording_id: id } } }];
+  }
+  if (method === "POST" && path === "/api/recordings/stop") {
+    if (!recorder.active) return [409, apiError("not_recording", "no recording is running")];
+    const { id, scans, poses } = recorder.active;
+    const summary = { bytes: 8 + scans * 15000, poses_bytes: poses ? poses * 300 : null, modified_unix_ms: Date.now() };
+    recorder.saved.set(id, summary);
+    recorder.active = null;
+    recorder.lastStop = { recording_id: id, reason: "requested" };
+    if (!lidarNeeded()) state.lidar_active = false;
+    return [200, { ok: true, result: { recording: { recording_id: id, ...summary, active: false } } }];
+  }
+  const file = path.match(/^\/api\/recordings\/([^/]+)$/)?.[1];
+  if (file && method === "DELETE") {
+    if (recorder.active?.id === file) return [409, apiError("recording_in_use", "stop this recording before deleting it")];
+    if (!recorder.saved.delete(file)) return [404, apiError("recording_not_found", "no recording has this ID")];
+    return [200, { ok: true }];
+  }
+  if (file && method === "GET") {
+    const [, id, kind] = file.match(/^(.+?)\.(hplidar|poses\.jsonl)$/) ?? [];
+    const saved = recorder.saved.get(id);
+    const size = kind === "hplidar" ? saved?.bytes : saved?.poses_bytes;
+    if (size == null) return [404, apiError("recording_not_found", "no recording has this file")];
+    const data = Buffer.alloc(size);
+    if (kind === "hplidar") data.write("HPLIDAR\x01", "latin1");
+    return [200, data];
+  }
+  return [404, apiError("invalid_key", "unknown API path")];
+}
 const updateMapping = () => {
   state.mapping.status = state.mapping.online ? mapperStatus() : null;
 };
 const setMappingActive = (active) => {
   if (active) state.lidar_active = true;
-  else if (!state.high_fives_active) state.lidar_active = false;
+  else if (!lidarNeeded()) state.lidar_active = false;
 };
 const replace = (mode, map_id) => {
   mapper.generation += 1;
@@ -227,6 +299,10 @@ const broadcast = () => {
 
 // 5 Hz scans while the pretend LiDAR runs
 setInterval(() => {
+  if (recorder.active && state.lidar_active) {
+    recorder.active.scans += 1;
+    if (mapper.mode !== "idle") recorder.active.poses += 1;
+  }
   if (!state.lidar_active || mapper.mode === "idle") return;
   const t = (Date.now() - mapper.started) / 1000;
   const pose = { x_m: 2 + 1.8 * Math.cos(t / 6), y_m: 1 + 1.2 * Math.sin(t / 6), yaw_rad: t / 6 + Math.PI / 2 };
@@ -263,7 +339,30 @@ setInterval(() => {
 }, 50);
 setInterval(broadcast, 1000);
 
-const server = new WebSocketServer({ port: PORT, path: "/ws" });
+const httpServer = http.createServer((request, response) => {
+  let text = "";
+  request.on("data", (chunk) => (text += chunk));
+  request.on("end", () => {
+    const path = new URL(request.url, "http://mock").pathname;
+    console.log(request.method, path, text);
+    let body;
+    try {
+      body = text ? JSON.parse(text) : undefined;
+    } catch {
+      response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify(apiError("invalid_request", "bad JSON")));
+      return;
+    }
+    const [status, reply] = handleApi(request.method, path, body);
+    if (Buffer.isBuffer(reply)) {
+      response.writeHead(status, { "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename="${path.split("/").pop()}"` }).end(reply);
+    } else {
+      response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(reply));
+    }
+    broadcast();
+  });
+});
+const server = new WebSocketServer({ server: httpServer, path: "/ws" });
+httpServer.listen(PORT);
 server.on("connection", (socket) => {
   console.log("browser connected");
   clients.add(socket);

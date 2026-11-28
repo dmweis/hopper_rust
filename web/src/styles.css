@@ -705,3 +705,74 @@ button.danger {
 .page.mapping select {
   text-transform: none;
 }
+
+/* Recordings */
+
+a.button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.recording-list .map-name {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  min-width: 0;
+}
+
+.recording-list .map-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recording-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recording-live small {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--stop);
+  align-self: center;
+  animation: rec-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes rec-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+code {
+  font-size: 12px;
+  color: var(--text);
+}
+
+@media (max-width: 480px) {
+  .recording-list li {
+    flex-wrap: wrap;
+  }
+
+  .recording-list .map-name {
+    flex-basis: 100%;
+  }
+}

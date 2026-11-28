@@ -11,6 +11,7 @@ export default defineConfig({
     host: true,
     proxy: {
       "/ws": { target: hopper, ws: true },
+      "/api": { target: hopper },
     },
   },
   build: {

@@ -4,6 +4,7 @@ import { Section, Toggle } from "../components/controls";
 import { hello, mappingMap, mappingMaps, mappingPose, mappingReply, send, status } from "../connection";
 import type { MappingCommand, MappingStatus, TrackingState } from "../protocol";
 import { SensorToggles } from "./ActionsPage";
+import { Recordings } from "./Recordings";
 
 const MODE = { idle: "Idle", mapping: "Mapping", localization: "Localizing" };
 const TRACKING: Record<TrackingState, string> = {
@@ -310,6 +311,8 @@ export function MappingPage() {
           <p class="note">{online ? "No saved maps yet. Start mapping, walk around, then save." : "Maps show up when the service is online."}</p>
         )}
       </Section>
+
+      <Recordings current={current} online={online} confirm={(message, action, onConfirm) => setConfirm({ message, action, onConfirm })} />
 
       {robot.lidar_active != null && (
         <Section title="Sensors">

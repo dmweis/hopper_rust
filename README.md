@@ -100,9 +100,24 @@ On an iPhone, *Add to Home Screen* gives it a full screen app.
   Start mapping, save the map under a name, localize against a saved map, and delete maps. The page draws the map and where Hopper is in it.
   Localizing searches the whole map for Hopper by default. Turn that off to enter a starting position instead.
   Leaving a mapping run with unsaved points asks first. After the mapping service restarts, it localizes against the last map again.
+  **Recordings** records raw LiDAR scans in the mapping service's HPLIDAR format for replaying offline, plus the computed poses while mapping or localizing. Recordings can be downloaded or deleted from the page.
+
+The recordings also have a plain HTTP API for scripts and AI agents. Errors are `{"ok": false, "error": {"code", "message"}}`.
+
+```shell
+curl http://hopper:8080/api/mapping/status                 # mapping service status, including the running recording
+curl http://hopper:8080/api/recordings                     # recordings, newest first
+curl -X POST http://hopper:8080/api/recordings/start       # optional body: {"recording_id": "hall-loop"}
+curl -X POST http://hopper:8080/api/recordings/stop
+curl -O http://hopper:8080/api/recordings/hall-loop.hplidar
+curl -O http://hopper:8080/api/recordings/hall-loop.poses.jsonl
+curl -X DELETE http://hopper:8080/api/recordings/hall-loop
+```
+
+`make pull-recordings` in hopper-lidar-mapping downloads every new recording into its `data/recordings/`.
 
 High fives need the LiDAR, so turning high fives on also turns the LiDAR on, and turning the LiDAR off stops high fives.
-The LiDAR also turns on when the mapping service starts mapping or localizing, and off when it goes idle, unless high fives are on.
+The LiDAR also turns on when the mapping service starts mapping, localizing or recording, and off when it stops all of them, unless high fives are on.
 The Steam Controller's D-pad left and the voice command switch high fives and the LiDAR together, but leave the LiDAR on while the mapping service is using it.
 
 Safety:
