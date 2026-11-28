@@ -561,6 +561,10 @@ fn steam_controller_button(code: u32) -> Option<Button> {
         66083 => Some(Button::DPadRight),
         // BTN_THUMB: left trackpad click, sent along with every D-pad press
         65825 => Some(Button::Unknown),
+        // BTN_THUMBL: left stick click
+        65853 => Some(Button::LeftThumb),
+        // BTN_THUMBR: right trackpad click. Cycles walking gaits.
+        65854 => Some(Button::RightThumb),
         _ => None,
     }
 }
@@ -961,6 +965,8 @@ mod tests {
     #[test]
     fn maps_steam_dpad_by_kernel_code() {
         assert_eq!(steam_controller_button(66080), Some(Button::DPadUp));
+        assert_eq!(steam_controller_button(65853), Some(Button::LeftThumb));
+        assert_eq!(steam_controller_button(65854), Some(Button::RightThumb));
         assert_eq!(steam_controller_button(66081), Some(Button::DPadDown));
         assert_eq!(steam_controller_button(66082), Some(Button::DPadLeft));
         assert_eq!(steam_controller_button(66083), Some(Button::DPadRight));
