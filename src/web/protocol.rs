@@ -58,6 +58,8 @@ pub enum ClientMessage {
     MotorSpeed {
         value: u16,
     },
+    /// Everything on the settings page back to what the robot starts with
+    ResetSettings,
     FaceColor {
         color: String,
     },
@@ -322,6 +324,12 @@ mod tests {
         };
         assert_eq!(config.gait, Some(GaitType::PhoenixRipple12));
         assert_eq!(config.step_time_ms, None);
+    }
+
+    #[test]
+    fn parses_reset_settings() {
+        let message: ClientMessage = serde_json::from_str(r#"{"type":"reset_settings"}"#).unwrap();
+        assert!(matches!(message, ClientMessage::ResetSettings));
     }
 
     #[test]

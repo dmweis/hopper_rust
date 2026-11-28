@@ -462,6 +462,13 @@ input[type="range"] {
   margin: 0;
 }
 
+button.reset {
+  margin: 8px 0 16px;
+  min-height: 52px;
+  color: #ff9592;
+  border-color: #5c2b2d;
+}
+
 option,
 select {
   text-transform: capitalize;

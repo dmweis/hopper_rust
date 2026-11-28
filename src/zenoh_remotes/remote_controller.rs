@@ -464,12 +464,8 @@ impl GamepadController {
                 return true;
             }
             ControlCommand::HeightOffset(height_offset) => {
-                self.height_offset = height_offset.clamp(-0.03, 0.05);
+                self.set_height_offset(height_offset, controller);
                 info!("Web remote set height offset to {}", self.height_offset);
-                // while driving the next drive or pose command picks it up
-                if self.web_last_command.is_none() && !self.gamepad_has_priority() {
-                    controller.set_transformation(self.neutral_translation(), Default::default());
-                }
             }
             ControlCommand::Dance(dance) => {
                 info!(?dance, "Web remote starting dance");
@@ -477,19 +473,56 @@ impl GamepadController {
             }
             ControlCommand::ComplianceSlope(slope) => {
                 info!(slope, "Web remote setting compliance slope");
-                self.compliance_slope = slope;
-                let leg = TripodLegType::new(slope, slope, slope);
-                controller
-                    .set_body_compliance_slpe(HexapodTypes::new(leg, leg, leg, leg, leg, leg));
+                self.set_compliance_slope(slope, controller);
             }
             ControlCommand::MotorSpeed(speed) => {
                 info!(speed, "Web remote setting motor speed");
-                self.motor_speed = speed;
-                let leg = TripodLegType::new(speed, speed, speed);
-                controller.set_body_motor_speed(HexapodTypes::new(leg, leg, leg, leg, leg, leg));
+                self.set_motor_speed(speed, controller);
+            }
+            ControlCommand::ResetSettings => {
+                info!("Web remote resetting settings to defaults");
+                self.walking_config = WalkingConfig::default();
+                self.fast_walking = false;
+                self.apply_walking_config(controller);
+                self.set_height_offset(0.0, controller);
+                self.set_compliance_slope(STARTUP_COMPLIANCE_SLOPE, controller);
+                self.set_motor_speed(STARTUP_MOTOR_SPEED, controller);
+                return true;
             }
         }
         false
+    }
+
+    fn set_height_offset(
+        &mut self,
+        height_offset: f32,
+        controller: &mut motion_controller::MotionController,
+    ) {
+        self.height_offset = height_offset.clamp(-0.03, 0.05);
+        // while driving the next drive or pose command picks it up
+        if self.web_last_command.is_none() && !self.gamepad_has_priority() {
+            controller.set_transformation(self.neutral_translation(), Default::default());
+        }
+    }
+
+    fn set_compliance_slope(
+        &mut self,
+        slope: u8,
+        controller: &mut motion_controller::MotionController,
+    ) {
+        self.compliance_slope = slope;
+        let leg = TripodLegType::new(slope, slope, slope);
+        controller.set_body_compliance_slpe(HexapodTypes::new(leg, leg, leg, leg, leg, leg));
+    }
+
+    fn set_motor_speed(
+        &mut self,
+        speed: u16,
+        controller: &mut motion_controller::MotionController,
+    ) {
+        self.motor_speed = speed;
+        let leg = TripodLegType::new(speed, speed, speed);
+        controller.set_body_motor_speed(HexapodTypes::new(leg, leg, leg, leg, leg, leg));
     }
 
     async fn handle_walking_config_update(

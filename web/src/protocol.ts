@@ -85,6 +85,8 @@ export type ClientMessage =
   | { type: "dance"; dance: DanceId }
   | { type: "compliance_slope"; value: number }
   | { type: "motor_speed"; value: number }
+  /** everything on the settings page back to what the robot starts with */
+  | { type: "reset_settings" }
   | { type: "face_color"; color: string }
   | { type: "face_animation"; animation: string }
   | { type: "face_random" }

@@ -88,6 +88,16 @@ export function SettingsPage() {
         <Slider label="Motor speed" value={control.motor_speed} range={limits.motor_speed} format={String}
           onCommit={(value) => send({ type: "motor_speed", value })} />
       </Section>
+
+      <button
+        type="button"
+        class="reset"
+        onClick={() => {
+          if (confirm("Reset gait, walking, body and servo settings to their defaults?")) send({ type: "reset_settings" });
+        }}
+      >
+        Reset to defaults
+      </button>
     </div>
   );
 }

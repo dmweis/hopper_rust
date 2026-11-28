@@ -93,7 +93,8 @@ On an iPhone, *Add to Home Screen* gives it a full screen app.
 
 * **Drive**: left stick walks, right stick turns. *Pose* mode shifts and tilts the body instead. Stand, sit and fold, regular and fast speed.
   On a laptop: WASD or the arrow keys walk, Q and E turn, Space stops.
-* **Settings**: gait and every walking setting from the table below, body height, servo compliance and speed.
+* **Settings**: gait and every walking setting from the table below, body height, servo compliance and speed, and a button that resets them all to the startup defaults.
+  Settings aren't saved, so restarting the service also resets them.
 * **Actions**: moves and dances, face color and animation, sounds and speech, lidar and high fives.
 
 Safety:

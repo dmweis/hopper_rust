@@ -234,6 +234,7 @@ async fn handle_message(message: ClientMessage, state: &AppState) {
             let range = protocol::LIMITS.motor_speed;
             ControlCommand::MotorSpeed(value.clamp(range.min as u16, range.max as u16))
         }
+        ClientMessage::ResetSettings => ControlCommand::ResetSettings,
         ClientMessage::FaceColor { color } => {
             return put(state, FACE_COLOR_SUBSCRIBER, color).await;
         }

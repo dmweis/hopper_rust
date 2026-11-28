@@ -44,6 +44,8 @@ pub enum ControlCommand {
     Dance(DanceMove),
     ComplianceSlope(u8),
     MotorSpeed(u16),
+    /// Walking config, speed, body height and servo settings back to startup values
+    ResetSettings,
 }
 
 /// Web server side of the link to the remote control loop

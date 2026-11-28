@@ -74,6 +74,8 @@ const state = {
   lidar_active: false,
 };
 
+const { driver: _driver, ...defaults } = structuredClone(state.control);
+
 let lastDrive = null;
 const clients = new Set();
 const broadcast = () => {
@@ -130,6 +132,9 @@ server.on("connection", (socket) => {
         break;
       case "motor_speed":
         state.control.motor_speed = body.value;
+        break;
+      case "reset_settings":
+        Object.assign(state.control, structuredClone(defaults));
         break;
       case "set_lidar":
         state.lidar_active = body.active;
