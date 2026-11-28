@@ -26,6 +26,33 @@ const gaits = [
   ["phoenix_wave24", "phoenix wave 24", "phoenix"],
 ].map(([id, name, engine]) => ({ id, name, engine }));
 
+// Phoenix order RR, RM, RF, LR, LM, LF like the APG table in Phoenix_Code.h
+const phoenixTable = (nominal_speed_ms, steps_in_gait, nr_lifted_positions, front_down_position, lift_div_factor, tl_div_factor, half_lift_height, [rr, rm, rf, lr, lm, lf]) => ({
+  nominal_speed_ms, steps_in_gait, nr_lifted_positions, front_down_position, lift_div_factor, tl_div_factor, half_lift_height,
+  leg_numbers: { left_front: lf, right_front: rf, left_middle: lm, right_middle: rm, left_rear: lr, right_rear: rr },
+});
+const phoenixDefaultTables = {
+  phoenix_tripod8: phoenixTable(70, 8, 3, 2, 2, 4, 3, [1, 5, 1, 5, 1, 5]),
+  phoenix_tripod6: phoenixTable(50, 6, 2, 1, 2, 4, 1, [1, 4, 1, 4, 1, 4]),
+  phoenix_tripple12: phoenixTable(50, 12, 3, 2, 2, 8, 3, [5, 10, 3, 11, 4, 9]),
+  phoenix_tripple16: phoenixTable(50, 16, 5, 3, 4, 10, 1, [6, 13, 4, 14, 5, 12]),
+  phoenix_ripple12: phoenixTable(70, 12, 3, 2, 2, 8, 3, [7, 11, 3, 1, 5, 9]),
+  phoenix_wave24: phoenixTable(70, 24, 3, 2, 2, 20, 3, [13, 17, 21, 1, 5, 9]),
+};
+
+/** Only the simple checks, the robot also simulates the gait */
+function tableError(gait, table) {
+  if (!(gait in phoenixDefaultTables)) return `${gait} is not a Phoenix style gait and has no gait table`;
+  const steps = table.steps_in_gait;
+  if (!(table.tl_div_factor >= 1 && table.tl_div_factor < steps))
+    return `Rejected ${gait} gait table: tl_div_factor must be at least 1 and less than steps_in_gait (${steps}), got ${table.tl_div_factor}`;
+  if (![1, 2, 3, 5].includes(table.nr_lifted_positions))
+    return `Rejected ${gait} gait table: nr_lifted_positions must be 1, 2, 3 or 5, got ${table.nr_lifted_positions}`;
+  for (const [leg, number] of Object.entries(table.leg_numbers))
+    if (!(number >= 1 && number <= steps)) return `Rejected ${gait} gait table: ${leg.replace("_", " ")} leg number must be 1 to steps_in_gait (${steps}), got ${number}`;
+  return null;
+}
+
 const hello = {
   type: "hello",
   gaits,
@@ -53,7 +80,22 @@ const hello = {
     height_offset_m: range(-0.03, 0.05, 0.005),
     compliance_slope: range(2, 254, 1),
     motor_speed: range(1, 1023, 1),
+    lift_boost: range(1, 3, 0.1),
+    max_balance_shift_m: range(0, 0.035, 0.001),
+    balance_shift_speed_mps: range(0.05, 0.3, 0.01),
+    balance_lookahead: range(0, 0.5, 0.01),
+    max_balance_lookahead_s: range(0.1, 0.5, 0.01),
+    balance_shift_penalty: range(0, 0.2, 0.01),
+    direction_deceleration_m: range(0.02, 0.2, 0.005),
+    rotation_deceleration_deg: range(10, 120, 5),
+    phoenix_balance_center_height_m: range(0.05, 0.3, 0.005),
+    phoenix_home_position_limit_m: range(0.001, 0.005, 0.0005),
+    phoenix_home_rotation_limit_deg: range(1, 5, 0.5),
+    non_walk_step_height_m: range(0.01, 0.05, 0.001),
+    body_translation_step_m: range(0.001, 0.008, 0.0005),
+    body_rotation_step_deg: range(0.25, 3, 0.25),
   },
+  phoenix_default_tables: phoenixDefaultTables,
   drive_repeat_ms: DRIVE_TIMEOUT_MS / 5,
 };
 
@@ -62,7 +104,12 @@ const state = {
     walking: {
       max_step_distance_m: 0.025, step_time_ms: 360, step_height_m: 0.03, max_yaw_rate_deg: 15,
       aggressive_leg_lift: false, gait: "original_tripod", balance: false, balance_strength: 1,
-      swing_scale: 1, vertical_lift: 0,
+      swing_scale: 1, vertical_lift: 0, lift_boost: 1,
+      max_balance_shift_m: 0.025, balance_shift_speed_mps: 0.15, balance_lookahead: 0.25, max_balance_lookahead_s: 0.3,
+      balance_shift_penalty: 0.05, direction_deceleration_m: 0.1, rotation_deceleration_deg: 60,
+      phoenix_balance_center_height_m: 0.15, phoenix_home_position_limit_m: 0.002, phoenix_home_rotation_limit_deg: 2,
+      phoenix_balance_delay: false, phoenix_gait_tables: structuredClone(phoenixDefaultTables),
+      non_walk_step_height_m: 0.03, body_translation_step_m: 0.004, body_rotation_step_deg: 1,
     },
     fast_walking: false,
     height_offset_m: 0,
@@ -117,9 +164,16 @@ server.on("connection", (socket) => {
       case "body_state":
         state.motion.body_state = body.state;
         break;
-      case "walking_config":
-        Object.assign(state.control.walking, body);
+      case "walking_config": {
+        const { phoenix_gait_tables: tables = {}, ...rest } = body;
+        Object.assign(state.control.walking, rest);
+        for (const [gait, table] of Object.entries(tables)) {
+          const error = tableError(gait, table);
+          if (error) socket.send(JSON.stringify({ type: "error", message: error }));
+          else state.control.walking.phoenix_gait_tables[gait] = table;
+        }
         break;
+      }
       case "speed_mode":
         state.control.fast_walking = body.fast;
         Object.assign(state.control.walking, body.fast ? { max_step_distance_m: 0.03, step_time_ms: 160 } : { max_step_distance_m: 0.025, step_time_ms: 360 });

@@ -8,6 +8,31 @@ export type Driver = "idle" | "web" | "gamepad";
 /** Dance moves are opaque, send back the id from Hello as is */
 export type DanceId = unknown;
 
+/** Phoenix's GaitLegNr: gait step at which each leg lifts, 1 to steps_in_gait */
+export interface LegNumbers {
+  left_front: number;
+  right_front: number;
+  left_middle: number;
+  right_middle: number;
+  left_rear: number;
+  right_rear: number;
+}
+
+/** A Phoenix PHOENIXGAIT table entry, see PhoenixGaitTable in src/motion_controller/phoenix.rs */
+export interface PhoenixGaitTable {
+  /** informational only */
+  nominal_speed_ms: number;
+  steps_in_gait: number;
+  nr_lifted_positions: number;
+  front_down_position: number;
+  lift_div_factor: number;
+  tl_div_factor: number;
+  half_lift_height: number;
+  leg_numbers: LegNumbers;
+}
+
+export type PhoenixGaitTables = Record<GaitId, PhoenixGaitTable>;
+
 export interface WalkingConfig {
   max_step_distance_m: number;
   step_time_ms: number;
@@ -19,6 +44,24 @@ export interface WalkingConfig {
   balance_strength: number;
   swing_scale: number;
   vertical_lift: number;
+  // Advanced, see GaitConfig in src/motion_controller/gait.rs
+  lift_boost: number;
+  max_balance_shift_m: number;
+  balance_shift_speed_mps: number;
+  balance_lookahead: number;
+  max_balance_lookahead_s: number;
+  balance_shift_penalty: number;
+  direction_deceleration_m: number;
+  rotation_deceleration_deg: number;
+  phoenix_balance_center_height_m: number;
+  phoenix_home_position_limit_m: number;
+  phoenix_home_rotation_limit_deg: number;
+  phoenix_balance_delay: boolean;
+  /** Sending replaces only the gaits listed. The robot rejects tables that don't walk properly. */
+  phoenix_gait_tables: PhoenixGaitTables;
+  non_walk_step_height_m: number;
+  body_translation_step_m: number;
+  body_rotation_step_deg: number;
 }
 
 export interface Range {
@@ -38,6 +81,20 @@ export interface Limits {
   height_offset_m: Range;
   compliance_slope: Range;
   motor_speed: Range;
+  lift_boost: Range;
+  max_balance_shift_m: Range;
+  balance_shift_speed_mps: Range;
+  balance_lookahead: Range;
+  max_balance_lookahead_s: Range;
+  balance_shift_penalty: Range;
+  direction_deceleration_m: Range;
+  rotation_deceleration_deg: Range;
+  phoenix_balance_center_height_m: Range;
+  phoenix_home_position_limit_m: Range;
+  phoenix_home_rotation_limit_deg: Range;
+  non_walk_step_height_m: Range;
+  body_translation_step_m: Range;
+  body_rotation_step_deg: Range;
 }
 
 export interface Hello {
@@ -47,6 +104,8 @@ export interface Hello {
   face_colors: string[];
   face_animations: string[];
   limits: Limits;
+  /** Phoenix's own tables, for resetting edited ones */
+  phoenix_default_tables: PhoenixGaitTables;
   drive_repeat_ms: number;
 }
 
